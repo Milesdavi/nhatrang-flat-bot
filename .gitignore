@@ -1,0 +1,25 @@
+# секреты и локальное состояние — не в репозиторий
+token.txt
+proxy.txt
+
+# кэш и пользовательские данные
+cache_listings.json
+images_cache.json
+favorites.json
+subs.json
+
+# логи и служебное
+*.log
+__pycache__/
+*.pyc
+*.vbs
+avatar*.png
+
+# локальные черновики
+d1.txt
+d2.txt
+p3.txt
+p9.txt
+p10.txt
+p18.txt
+tf.txt

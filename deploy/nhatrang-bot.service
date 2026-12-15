@@ -1,0 +1,16 @@
+[Unit]
+Description=Nha Trang apartment bot (@nhatrang_flat_bot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/nhatrang-bot
+ExecStart=/usr/bin/python3 /opt/nhatrang-bot/bot.py
+Environment=PYTHONUNBUFFERED=1
+Environment=TZ=Europe/Moscow
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

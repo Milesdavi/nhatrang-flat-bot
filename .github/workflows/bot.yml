@@ -1,0 +1,58 @@
+name: nhatrang-bot
+
+# Бот работает на GitHub Actions: час за часом job перезапускается,
+# поэтому бот живёт почти непрерывно, без домашнего компьютера.
+on:
+  schedule:
+    - cron: "0 * * * *"     # каждый час — чтобы всегда был следующий запуск в очереди
+  workflow_dispatch:
+
+concurrency:
+  group: nhatrang-bot
+  cancel-in-progress: false   # дождаться текущего, не убивать
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360      # жёсткий потолок GitHub — 6 часов
+    env:
+      TZ: Europe/Moscow
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Установить зависимости
+        run: pip install -r requirements.txt
+
+      # состояние (избранное, подписчики, кэш) живёт в кэше Actions,
+      # а не в репозитории — чтобы не светить chat_id в публичном репо
+      - name: Достать состояние
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            favorites.json
+            subs.json
+            images_cache.json
+            cache_listings.json
+          key: state-${{ github.run_id }}
+          restore-keys: state-
+
+      - name: Положить токен
+        run: printf '%s' "${{ secrets.TELEGRAM_BOT_TOKEN }}" > token.txt
+
+      - name: Бот (5 часов, потом перезапуск)
+        run: timeout --signal=INT 18000 python bot.py || true
+
+      - name: Сохранить состояние
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            favorites.json
+            subs.json
+            images_cache.json
+            cache_listings.json
+          key: state-${{ github.run_id }}
