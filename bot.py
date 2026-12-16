@@ -1586,6 +1586,42 @@ def card_kb(it, no_more=False):
     return kb([r for r in rows if r])
 
 
+def auto_refresh_async(chat_id, uid, tg):
+    """Обновляет базу в фоне, чтобы не подвешивать чат на пару минут."""
+    st = state(uid)
+    if st.get("refreshing"):
+        return False
+    if time.time() - st.get("auto_refresh_at", 0) < 1800:
+        return False
+    st["auto_refresh_at"] = time.time()
+    st["refreshing"] = True
+
+    def worker():
+        try:
+            listings(refresh=True)
+            st["list"] = build_list(uid)
+            seen = set(SEEN.get(str(uid), ()))
+            idx = next((i for i, x in enumerate(st["list"])
+                        if str(x["id"]) not in seen), None)
+            if idx is not None:
+                it = st["list"][idx]
+                st["pos"] = idx + 1
+                st["current"] = it
+                mark_seen(uid, it["id"])
+                tg.card(chat_id, it, st["pos"], card_kb(it), total=len(st["list"]))
+                tg.send(chat_id, "Нашёл новые варианты в интернете 👆")
+            else:
+                tg.send(chat_id, "Свежих объявлений в интернете пока нет — "
+                                 "можно поднять бюджет или сбросить фильтр.")
+        except Exception as e:
+            LOG.warning("фоновое обновление базы: %s", e)
+        finally:
+            st["refreshing"] = False
+
+    threading.Thread(target=worker, daemon=True).start()
+    return True
+
+
 def show_next(chat_id, uid, tg, from_msg=None):
     st = state(uid)
     lst = st["list"] or build_list(uid)
@@ -1601,50 +1637,9 @@ def show_next(chat_id, uid, tg, from_msg=None):
             idx = i
             break
     if idx is None:
-        # всё показанное закончилось — сами ищем свежие объявления в интернете
-        if time.time() - st.get("auto_refresh_at", 0) > 600:
-            st["auto_refresh_at"] = time.time()
-            tg.send(chat_id, "Все варианты по фильтру показаны (было %d). "
-                             "Ищу новые в интернете — это займёт до двух минут…" % len(lst))
-            try:
-                listings(refresh=True)
-            except Exception as e:
-                LOG.warning("автообновление базы: %s", e)
-            lst = build_list(uid)
-            seen = set(SEEN.get(str(uid), ()))
-            idx = next((i for i, x in enumerate(lst)
-                        if str(x["id"]) not in seen), None)
-            if idx is not None:
-                it = lst[idx]
-                st["pos"] = idx + 1
-                st["current"] = it
-                mark_seen(uid, it["id"])
-                tg.card(chat_id, it, st["pos"], card_kb(it), total=len(lst))
-                return
-
-        # под текущую цену всё просмотрено — расширяем бюджет, чтобы лента не вставала
-        old_budget = st["budget"]
-        raised = min(max(st["budget"] + 2_000_000, int(st["budget"] * 1.5)), MAX_BUDGET)
-        if raised > st["budget"]:
-            st["budget"] = raised
-            st.setdefault("budgets", {})[st.get("ptype") or "flat"] = raised
-            st["no_more_at"] = 0
-            st["list"] = build_list(uid)
-            seen = set(SEEN.get(str(uid), ()))
-            idx = next((i for i, x in enumerate(st["list"])
-                        if str(x["id"]) not in seen), None)
-            if idx is not None:
-                tg.send(chat_id, "Всё до %s ₫/мес уже просмотрено — поднял бюджет до "
-                                 "<b>%s ₫/мес</b>, вот новые варианты."
-                        % (vnd(old_budget), vnd(st["budget"])))
-                it = st["list"][idx]
-                st["pos"] = idx + 1
-                st["current"] = it
-                mark_seen(uid, it["id"])
-                tg.card(chat_id, it, st["pos"], card_kb(it), total=len(st["list"]))
-                return
-
-        # расширять больше некуда — сообщаем один раз и убираем «Далее» с карточки
+        # всё по этому фильтру просмотрено: чат не подвешиваем,
+        # свежие объявления ищем в фоне и пришлём, если появятся
+        searching = auto_refresh_async(chat_id, uid, tg)
         if from_msg:
             cur = st.get("current")
             if cur:
@@ -1652,11 +1647,18 @@ def show_next(chat_id, uid, tg, from_msg=None):
                         reply_markup=card_kb(cur, no_more=True))
         if time.time() - st.get("no_more_at", 0) > 120:
             st["no_more_at"] = time.time()
-            tg.send(chat_id, "Больше вариантов нет — под ваш фильтр всё просмотрено, "
-                             "даже после поиска в интернете. Сбросьте фильтр или смените тип.",
-                    kb([[{"text": "🧹 Смотреть всё заново", "callback_data": "again"}],
-                        [{"text": "🔄 Сбросить фильтр — показать всё", "callback_data": "resetf"}],
-                        [{"text": "⚙️ Фильтры", "callback_data": "menu"}]]))
+            rows = []
+            nxt = min(max(st["budget"] + 2_000_000, int(st["budget"] * 1.5)), MAX_BUDGET)
+            if nxt > st["budget"]:
+                rows.append([{"text": "💰 Показать до %s ₫/мес" % vnd(nxt),
+                              "callback_data": "raise:%d" % nxt}])
+            rows.append([{"text": "🧹 Смотреть всё заново", "callback_data": "again"}])
+            rows.append([{"text": "⚙️ Фильтры", "callback_data": "menu"}])
+            text = ("На %s ₫/мес больше нет вариантов — все %d просмотрены."
+                    % (vnd(st["budget"]), len(lst)))
+            if searching:
+                text += "\nИщу свежие объявления в интернете — пришлю, если найду."
+            tg.send(chat_id, text, kb(rows))
         return
     it = lst[idx]
     st["pos"] = idx + 1
@@ -1867,6 +1869,14 @@ def handle_callback(tg, cb):
         show_next(chat_id, uid, tg)
     elif data == "again":
         restart_feed(tg, chat_id, uid)
+    elif data.startswith("raise:"):
+        nxt = int(data.split(":", 1)[1])
+        st["budget"] = nxt
+        st.setdefault("budgets", {})[st.get("ptype") or "flat"] = nxt
+        st["no_more_at"] = 0
+        build_list(uid)
+        st["pos"] = 0
+        show_next(chat_id, uid, tg)
     elif data == "go":
         st["pos"] = 0
         show_next(chat_id, uid, tg)

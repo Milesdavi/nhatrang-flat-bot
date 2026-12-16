@@ -113,41 +113,45 @@ st["budget"] = bot.MAX_BUDGET
 st["budgets"]["flat"] = bot.MAX_BUDGET
 bot.build_list(CHAT)
 bot.SEEN[str(CHAT)] = [str(x["id"]) for x in st["list"]]
-st["auto_refresh_at"] = 0
+st["auto_refresh_at"] = time.time()   # фоновый поиск не запускаем в тесте
 st["no_more_at"] = 0
 tg.rec = []
 bot.handle_callback(tg, dict(CB, data="next"))
 texts = [p.get("text") or "" for _, p in tg.rec]
-assert any("Ищу новые в интернете" in t for t in texts), texts
-assert any("Больше вариантов нет" in t for t in texts), texts
+assert any("больше нет вариантов" in t for t in texts), texts
 final_kb = [p["reply_markup"]["inline_keyboard"]
             for _, p in tg.rec if p.get("reply_markup")][-1]
 actions = [b["callback_data"] for row in final_kb for b in row if "callback_data" in b]
-assert "again" in actions and "resetf" in actions, actions
+assert "again" in actions, actions
 
 tg.rec = []
 bot.handle_callback(tg, dict(CB, data="next"))
 texts = [p.get("text") or "" for _, p in tg.rec]
-assert not any("Больше вариантов нет" in t for t in texts), "не должно спамить"
+assert not any("больше нет вариантов" in t for t in texts), "не должно спамить"
 bot.SEEN[str(CHAT)] = saved_seen
-step("исчерпание: сам ищет новые, одно сообщение, повторные нажатия не спамят")
+step("исчерпание: одно сообщение, повторные нажатия не спамят")
 
-# если под цену всё просмотрено — бюджет расширяется сам
+# если под цену всё просмотрено — бюджет предлагается кнопкой, а не меняется сам
 st = bot.state(CHAT)
-st["budget"] = 6_000_000
-st["budgets"]["flat"] = 6_000_000
+st["budget"] = 4_000_000
+st["budgets"]["flat"] = 4_000_000
 bot.build_list(CHAT)
 bot.SEEN[str(CHAT)] = [str(x["id"]) for x in st["list"]]
 st["auto_refresh_at"] = time.time()   # поиск в интернете уже был — не ждём
 st["no_more_at"] = 0
 tg.rec = []
 bot.handle_callback(tg, dict(CB, data="next"))
-assert st["budget"] > 6_000_000, st["budget"]
-texts = [p.get("text") or "" for _, p in tg.rec]
-assert any("поднял бюджет" in t for t in texts), texts
+assert st["budget"] == 4_000_000, "бюджет не должен меняться сам"
+final_kb = [p["reply_markup"]["inline_keyboard"]
+            for _, p in tg.rec if p.get("reply_markup")][-1]
+raise_btn = [b for row in final_kb for b in row
+             if b.get("callback_data", "").startswith("raise:")][0]
+tg.rec = []
+bot.handle_callback(tg, dict(CB, data=raise_btn["callback_data"]))
+assert st["budget"] > 4_000_000, st["budget"]
 assert "sendMediaGroup" in [m for m, _ in tg.rec]
 bot.SEEN[str(CHAT)] = saved_seen
-step("под цену всё просмотрено -> бюджет расширяется, лента не встаёт")
+step("под цену всё просмотрено -> бюджет меняется только по кнопке")
 
 # сброс фильтра — показать всё
 tg.rec = []
