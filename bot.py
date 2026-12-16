@@ -102,7 +102,7 @@ CACHE_FILE = "cache_listings.json"
 FAV_FILE = "favorites.json"
 SUBS_FILE = "subs.json"
 SEEN_FILE = "seen.json"
-CACHE_VERSION = 3               # 3 = дома с Chợ Tốt + кондей/район/контакты
+CACHE_VERSION = 4               # 4 = больше страниц с источников (база шире)
 CACHE_TTL = 24 * 60 * 60          # данные живут сутки
 REFRESH_AT = os.environ.get("REFRESH_AT", "09:00")   # время ежедневного обновления
 
@@ -399,7 +399,7 @@ def fetch_chotot(price_max, house=False):
     return out
 
 
-def fetch_mogi(price_max, pages=6, house=False):
+def fetch_mogi(price_max, pages=8, house=False):
     out = []
     path = "thue-nha-rieng" if house else "thue-can-ho-chung-cu"
     for p in range(1, pages + 1):
@@ -451,7 +451,7 @@ def fetch_mogi(price_max, pages=6, house=False):
     return out
 
 
-def fetch_alonhadat(price_max, pages=5, house=False):
+def fetch_alonhadat(price_max, pages=7, house=False):
     """Alonhadat.com.vn — популярный вьетнамский сайт аренды жилья."""
     out = []
     path = "cho-thue-nha" if house else "cho-thue-can-ho-chung-cu"
@@ -522,7 +522,7 @@ def fetch_alonhadat(price_max, pages=5, house=False):
     return out
 
 
-def fetch_phongtro123(price_max, pages=5, house=False):
+def fetch_phongtro123(price_max, pages=7, house=False):
     """Phongtro123.com — очень популярен для аренды жилья во Вьетнаме."""
     out = []
     if house:
@@ -1004,13 +1004,55 @@ def when_text(it):
     return ru_date_text(it.get("date_text"))
 
 
+def ru_description(it):
+    """Описание по-русски: русские фрагменты объявления, иначе — факты из данных."""
+    body = (it.get("body") or "").strip()
+    if body:
+        sents = re.split(r"(?<=[.!?])\s+|\n+", body)
+        ru = " ".join(s.strip() for s in sents if re.search(r"[А-Яа-яЁё]", s)).strip()
+        ru = re.sub(r"\s+", " ", ru)
+        if len(ru) >= 40:
+            out = ru[:240].rstrip()
+            if len(ru) > 240:
+                out += "…"
+            return htmlmod.escape(out)
+
+    kind = "Дом" if (it.get("ptype") or "flat") == "house" else "Квартира"
+    head = kind
+    if it["area"]:
+        head += ", %d м²" % it["area"]
+    if it["rooms"] == 0:
+        head += ", студия"
+    elif it["rooms"]:
+        head += ", %d %s" % (it["rooms"], ru_plural(it["rooms"], ROOM_FORMS))
+    tail = []
+
+    f = it["flags"]
+    good = []
+    for key, label in (("ac", "кондиционер"), ("balcony", "балкон"),
+                       ("furniture", "мебель"), ("elevator", "лифт"),
+                       ("washer", "стиральная машина"), ("poolgym", "бассейн/спортзал"),
+                       ("sea_view", "вид на море"), ("pet", "можно с питомцем")):
+        if f.get(key):
+            good.append(label)
+    if good:
+        tail.append("есть " + ", ".join(good))
+    if it["contract"] == "flex":
+        tail.append("договор гибкий — под 4,5 месяца")
+    elif it["contract"] == "rigid":
+        tail.append("договор от 6 месяцев")
+    if it["beach"] is not None:
+        tail.append("до моря %s%d м" % ("≈" if it["beach_approx"] else "",
+                                       int(round(it["beach"] / 10.0) * 10)))
+    if tail:
+        head += ", " + ", ".join(tail)
+    return htmlmod.escape(head + ".")
+
+
 def card_text(it, pos=None, total=None):
-    """Подпись к карточке: цена, район, удобства, описание, контакты."""
+    """Подпись к карточке — только по-русски, без нумерации (лента)."""
     f = it["flags"]
 
-    head = ""
-    if pos:
-        head = "#%d" % pos + (" из %d · " % total if total else " · ")
     sub = []
     if it["area"]:
         sub.append("%d м²" % it["area"])
@@ -1018,31 +1060,31 @@ def card_text(it, pos=None, total=None):
         sub.append("студия")
     elif it["rooms"]:
         sub.append("%d %s" % (it["rooms"], ru_plural(it["rooms"], ROOM_FORMS)))
-    icon = "🏠 " if (it.get("ptype") or "flat") == "house" else ""
-    first = "%s%s<b>%s ₫/мес</b>" % (icon, head, vnd(it["price"]))
+    icon = "🏠 " if (it.get("ptype") or "flat") == "house" else "🏢 "
+    first = "%s<b>%s ₫/мес</b>" % (icon, vnd(it["price"]))
     if sub:
         first += " · " + " · ".join(sub)
     lines = [first]
 
-    # район (юг / центр / север) + улица + море
-    row = []
+    # район и улица — подписи по-русски, названия остаются как есть
+    loc = []
     district = district_of(it)
-    place = short_place(it)
-    loc = " · ".join(x for x in (district, place) if x)
+    if district:
+        loc.append("Район: " + district)
+    street = (it.get("street") or "").strip()
+    if street:
+        loc.append("Улица: " + htmlmod.escape(street))
+    elif it.get("ward"):
+        loc.append("Квартал: " + htmlmod.escape(str(it["ward"])))
     if loc:
-        row.append("📍 " + htmlmod.escape(loc))
-    elif not district:
-        row.append("📍 Район — хз")
+        lines.append("📍 " + " · ".join(loc))
     if it["beach"] is not None:
-        row.append("🌊 %s%d м" % ("≈" if it["beach_approx"] else "",
-                                  int(round(it["beach"] / 10.0) * 10)))
-    if row:
-        lines.append(" · ".join(row))
+        lines.append("🌊 до моря %s%d м" % ("≈" if it["beach_approx"] else "",
+                                            int(round(it["beach"] / 10.0) * 10)))
 
-    # удобства: про кондей и балкон честно пишем «хз», если в тексте нет
-    bits = []
-    bits.append("✅ кондей" if f.get("ac") else "❓ кондей — хз")
-    bits.append("✅ балкон" if f.get("balcony") else "❓ балкон — хз")
+    # удобства: про кондиционер и балкон честно пишем «хз», если в тексте нет
+    bits = ["✅ кондиционер" if f.get("ac") else "❓ кондиционер — хз",
+            "✅ балкон" if f.get("balcony") else "❓ балкон — хз"]
     for key, label in (("furniture", "мебель"), ("elevator", "лифт"),
                        ("washer", "стиралка"), ("poolgym", "бассейн"),
                        ("sea_view", "вид на море"), ("pet", "с питомцем")):
@@ -1055,19 +1097,12 @@ def card_text(it, pos=None, total=None):
     elif it["contract"] == "rigid":
         lines.append("⚠️ договор от 6 месяцев")
 
-    body = re.sub(r"\s+", " ", it.get("body") or "").strip()
-    if body:
-        if len(body) > 240:
-            body = body[:237].rstrip() + "…"
-        lines.append("📝 " + htmlmod.escape(body))
+    lines.append("📝 " + ru_description(it))
 
     phone = phone_of(it)
-    if phone:
-        lines.append("☎️ " + htmlmod.escape(phone))
-    else:
-        lines.append("☎️ Контакты — в объявлении")
+    lines.append("☎️ " + (htmlmod.escape(phone) if phone else "Контакты — в объявлении"))
 
-    tail = "⭐ %d/100" % it.get("score", 0)
+    tail = "⭐ рейтинг %d/100" % it.get("score", 0)
     src = htmlmod.escape(SOURCE_TITLES.get(it["source"], it["source"]))
     if it.get("link"):
         src = "<a href=\"%s\">%s</a>" % (htmlmod.escape(it["link"], quote=True), src)
@@ -1495,7 +1530,19 @@ def filters_kb(st):
     types = [{"text": mark(st.get("ptype") != "house", "🏢 Квартиры"), "callback_data": "pt:flat"},
              {"text": mark(st.get("ptype") == "house", "🏠 Дома"), "callback_data": "pt:house"}]
     go = [{"text": "🔥 Показать лучшие", "callback_data": "go"}]
-    return kb(brows + [types, arow, flags, go])
+    reset = [{"text": "🔄 Сбросить фильтр — показать всё", "callback_data": "resetf"}]
+    return kb(brows + [types, arow, flags, go, reset])
+
+
+def onboarding_budget_kb():
+    budgets = [4, 5, 6, 8, 10, 15, 25]
+    rows = []
+    for i in range(0, len(budgets), 3):
+        rows.append([{"text": "%d млн ₫" % b,
+                      "callback_data": "ob:b:%d" % (b * 1_000_000)}
+                     for b in budgets[i:i + 3]])
+    rows.append([{"text": "🔄 Показать всё без фильтра", "callback_data": "resetf"}])
+    return kb(rows)
 
 
 def main_kb():
@@ -1543,15 +1590,30 @@ def show_next(chat_id, uid, tg):
             idx = i
             break
     if idx is None:
-        rows = [[{"text": "🔄 Обновить базу", "callback_data": "refresh"}]]
-        raised = min(st["budget"] * 2, MAX_BUDGET)
-        if raised > st["budget"]:
-            rows.append([{"text": "💰 Бюджет до %s ₫" % vnd(raised),
-                          "callback_data": "b:%d" % raised}])
-        rows.append([{"text": "🏆 Топ-10 списком", "callback_data": "top"},
-                     {"text": "⚙️ Фильтры", "callback_data": "menu"}])
-        tg.send(chat_id, "Новых вариантов больше нет — все %d уже показывал. "
-                         "Можно обновить базу или поднять бюджет." % len(lst), kb(rows))
+        # всё показанное закончилось — сами ищем свежие объявления в интернете
+        if time.time() - st.get("auto_refresh_at", 0) > 600:
+            st["auto_refresh_at"] = time.time()
+            tg.send(chat_id, "Все варианты по фильтру показаны (было %d). "
+                             "Ищу новые в интернете — это займёт до двух минут…" % len(lst))
+            try:
+                listings(refresh=True)
+            except Exception as e:
+                LOG.warning("автообновление базы: %s", e)
+            lst = build_list(uid)
+            seen = set(SEEN.get(str(uid), ()))
+            idx = next((i for i, x in enumerate(lst)
+                        if str(x["id"]) not in seen), None)
+            if idx is not None:
+                it = lst[idx]
+                st["pos"] = idx + 1
+                st["current"] = it
+                mark_seen(uid, it["id"])
+                tg.card(chat_id, it, st["pos"], card_kb(it), total=len(lst))
+                return
+        tg.send(chat_id, "Больше вариантов нет — это все предложения под ваш фильтр. "
+                         "Смените цену или тип, либо сбросьте фильтр.",
+                kb([[{"text": "🔄 Сбросить фильтр — показать всё", "callback_data": "resetf"}],
+                    [{"text": "⚙️ Фильтры", "callback_data": "menu"}]]))
         return
     it = lst[idx]
     st["pos"] = idx + 1
@@ -1623,23 +1685,18 @@ def cmd_start(tg, msg):
     state(uid)
     tg.send(chat_id,
             "<b>Нячанг · аренда жилья</b> 🇻🇳\n"
-            "4,5 месяца · до 6 млн ₫/мес\n\n"
-            "Собираю объявления с Chợ Tốt, Mogi, Alonhadat и Phongtro123, "
-            "считаю рейтинг 0–100 и показываю по одному: 3 фото, цена, метры, "
-            "дорога до моря и кнопки действий.\n\n"
-            "Можно смотреть <b>квартиры</b> или <b>дома</b> — переключатель в меню "
-            "и на каждой карточке.\n\n"
-            + updated_text(),
-            main_kb())
-    # на старых клиентах могла остаться нижняя клавиатура — убираем
-    tg.send(chat_id, "Кнопки теперь под каждой карточкой: карта, объявление, "
-                     "избранное и «далее». Нижняя клавиатура больше не нужна.",
-            {"remove_keyboard": True})
+            "Собираю квартиры и дома с четырёх сайтов и показываю по одному: "
+            "фото, цена, район, удобства, описание и контакты.\n\n"
+            "<b>Что ищем?</b>",
+            kb([[{"text": "🏢 Квартиры", "callback_data": "ob:flat"},
+                 {"text": "🏠 Дома", "callback_data": "ob:house"}],
+                [{"text": "🔥 Показать всё без фильтра", "callback_data": "resetf"}]]))
 
 
 def cmd_help(tg, msg):
     tg.send(msg["chat"]["id"],
             "<b>Команды</b>\n"
+            "/start — выбрать тип жилья и бюджет\n"
             "/best — варианты по одному (3 фото + подпись и кнопки под ними)\n"
             "/top — топ-10 одним списком\n"
             "/filters — фильтры\n"
@@ -1648,17 +1705,21 @@ def cmd_help(tg, msg):
             "/daily — включить/выключить ежедневный дайджест\n"
             "/reset — сбросить фильтры\n\n"
             "<b>Тип жилья</b>\n"
-            "🏢 Квартиры / 🏠 Дома — кнопка на карточке или в /filters\n\n"
+            "🏢 Квартиры / 🏠 Дома — кнопка на карточке, в /start и /filters\n\n"
             "<b>Что на карточке</b>\n"
-            "⭐ 52/100 — рейтинг: цена, метры, море, мебель, срок договора\n"
-            "🕐 3 дня назад — когда объявление опубликовали\n"
-            "Chợ Tốt — сайт-источник, нажмите, чтобы открыть",
+            "📍 Район: юг/центр/север · Улица: … (названия улиц — как в объявлении)\n"
+            "✅ кондиционер / балкон — если в объявлении написано\n"
+            "❓ кондиционер — хз / балкон — хз — если не сказано\n"
+            "📝 описание, ☎️ контакты, 🕐 когда опубликовано\n"
+            "⭐ рейтинг 0–100: цена, метры, море, мебель, срок договора\n\n"
+            "Когда новые заканчиваются, бот сам ищет свежие в интернете, "
+            "а если их нет — предлагает сменить или сбросить фильтр.",
             main_kb())
 
 
 def do_refresh(uid, chat_id, tg):
     st = state(uid)
-    tg.send(chat_id, "Обновляю базу из 4 источников, это ~20–40 секунд…")
+    tg.send(chat_id, "Обновляю базу из 4 источников, это около минуты…")
     items = listings(refresh=True)
     threading.Thread(target=prefetch_images, args=(items,), daemon=True).start()
     st["list"] = rank(items, budget=st["budget"], min_area=st["min_area"],
@@ -1720,6 +1781,29 @@ def handle_callback(tg, cb):
             st["ptype"] = want
             st["budget"] = budgets.get(want, DEFAULT_BUDGET)
             build_list(uid)
+        st["pos"] = 0
+        show_next(chat_id, uid, tg)
+    elif data.startswith("ob:"):
+        parts = data.split(":")
+        kind = parts[1] if len(parts) > 1 else ""
+        if kind in ("flat", "house"):
+            st["ptype"] = kind
+            st["budget"] = st.setdefault("budgets", {}).get(kind, DEFAULT_BUDGET)
+            tg.send(chat_id, "Бюджет на месяц?", onboarding_budget_kb())
+        elif kind == "b" and len(parts) > 2:
+            st["budget"] = int(parts[2])
+            st.setdefault("budgets", {})[st.get("ptype") or "flat"] = st["budget"]
+            build_list(uid)
+            show_next(chat_id, uid, tg)
+    elif data == "resetf":
+        ptype = st.get("ptype") or "flat"
+        st["budget"] = MAX_BUDGET
+        st.setdefault("budgets", {})[ptype] = MAX_BUDGET
+        st["min_area"] = 0
+        st["near"] = False
+        st["flex"] = False
+        st["auto_refresh_at"] = 0
+        build_list(uid)
         st["pos"] = 0
         show_next(chat_id, uid, tg)
     elif data == "go":

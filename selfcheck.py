@@ -60,11 +60,22 @@ bot.USERS.clear()
 # /start
 tg.rec = []
 bot.handle_message(tg, dict(MSG, text="/start"))
-assert [m for m, _ in tg.rec] == ["sendMessage", "sendMessage"]
-assert tg.rec[0][1]["reply_markup"]["inline_keyboard"], "меню инлайн"
-assert tg.rec[1][1]["reply_markup"] == {"remove_keyboard": True}, "нижняя клавиатура убирается"
+assert [m for m, _ in tg.rec] == ["sendMessage"], tg.rec
+start_kb = tg.rec[0][1]["reply_markup"]["inline_keyboard"]
+assert start_kb[0][0]["callback_data"] == "ob:flat"
+assert start_kb[0][1]["callback_data"] == "ob:house"
 html(tg.rec[0][1]["text"], "/start")
-step("/start: меню инлайн + убирает старую нижнюю клавиатуру")
+step("/start: спрашивает тип жилья (квартиры/дома)")
+
+# онбординг: тип -> бюджет -> карточка
+tg.rec = []
+bot.handle_callback(tg, dict(CB, data="ob:flat"))
+assert "Бюджет" in tg.rec[-1][1]["text"]
+assert tg.rec[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"].startswith("ob:b:")
+bot.handle_callback(tg, dict(CB, data="ob:b:6000000"))
+assert bot.state(CHAT)["budget"] == 6000000
+assert "sendMediaGroup" in [m for m, _ in tg.rec]
+step("онбординг: тип -> бюджет -> сразу показывает карточку")
 
 # /best
 tg.rec = []
@@ -78,8 +89,9 @@ kb = tg.rec[2][1]["reply_markup"]["inline_keyboard"]
 assert len(kb) == 3 and len(kb[0]) == 2 and kb[1][1]["callback_data"] == "next"
 assert kb[2][0]["callback_data"] == "pt:house"
 html(caption, "caption")
-assert "#1 из" in caption and "₫/мес" in caption and "⭐" in caption
-assert "кондей" in caption and "балкон" in caption and "☎️" in caption
+assert "₫/мес" in caption and "⭐ рейтинг" in caption
+assert "кондиционер" in caption and "балкон" in caption and "☎️" in caption
+assert "#1" not in caption, "не должно быть нумерации — это лента"
 assert caption.count("\n") >= 4, "подпись: цена, район, удобства, описание, контакты"
 step("/best: альбом 3 фото + подпись с районом, удобствами, описанием и контактами")
 
@@ -98,9 +110,21 @@ saved_seen = list(bot.SEEN.get(str(CHAT), []))
 bot.SEEN[str(CHAT)] = [str(x["id"]) for x in bot.state(CHAT)["list"]]
 tg.rec = []
 bot.handle_callback(tg, dict(CB, data="next"))
-assert "Новых вариантов больше нет" in tg.rec[-1][1]["text"]
+texts = [p.get("text") or "" for _, p in tg.rec]
+assert any("Ищу новые в интернете" in t for t in texts), texts
+assert any("Больше вариантов нет" in t for t in texts), texts
+final_kb = [p["reply_markup"]["inline_keyboard"]
+            for _, p in tg.rec if p.get("reply_markup")][-1]
+assert final_kb[0][0]["callback_data"] == "resetf"
 bot.SEEN[str(CHAT)] = saved_seen
-step("всё просмотрено -> «новых нет» и кнопки обновить/бюджет")
+step("всё просмотрено -> сам ищет новые, потом «смените фильтр» и сброс")
+
+# сброс фильтра — показать всё
+tg.rec = []
+bot.handle_callback(tg, dict(CB, data="resetf"))
+assert bot.state(CHAT)["budget"] == bot.MAX_BUDGET
+assert "sendMediaGroup" in [m for m, _ in tg.rec]
+step("🔄 «Сбросить фильтр — показать всё»: бюджет на максимум и карточка")
 
 # избранное
 st = bot.state(CHAT)
