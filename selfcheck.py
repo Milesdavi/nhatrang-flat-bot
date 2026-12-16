@@ -122,7 +122,8 @@ assert any("Ищу новые в интернете" in t for t in texts), texts
 assert any("Больше вариантов нет" in t for t in texts), texts
 final_kb = [p["reply_markup"]["inline_keyboard"]
             for _, p in tg.rec if p.get("reply_markup")][-1]
-assert final_kb[0][0]["callback_data"] == "resetf"
+actions = [b["callback_data"] for row in final_kb for b in row if "callback_data" in b]
+assert "again" in actions and "resetf" in actions, actions
 
 tg.rec = []
 bot.handle_callback(tg, dict(CB, data="next"))
@@ -154,6 +155,15 @@ bot.handle_callback(tg, dict(CB, data="resetf"))
 assert bot.state(CHAT)["budget"] == bot.MAX_BUDGET
 assert "sendMediaGroup" in [m for m, _ in tg.rec]
 step("🔄 «Сбросить фильтр — показать всё»: бюджет на максимум и карточка")
+
+# история просмотров стирается — «как будто ничего не смотрел»
+bot.SEEN[str(CHAT)] = ["fake-1", "fake-2"]
+tg.rec = []
+bot.handle_callback(tg, dict(CB, data="again"))
+assert "fake-1" not in bot.SEEN.get(str(CHAT), []), "история должна очиститься"
+assert any("История просмотров очищена" in (p.get("text") or "") for _, p in tg.rec)
+assert "sendMediaGroup" in [m for m, _ in tg.rec]
+step("🧹 «Смотреть всё заново»: история стёрта, лента с начала")
 
 # избранное
 st = bot.state(CHAT)

@@ -1448,6 +1448,13 @@ def mark_seen(uid, item_id):
     save_json(SEEN_FILE, SEEN)
 
 
+def forget_seen(uid):
+    """Стереть историю просмотров: бот снова покажет всё как в первый раз."""
+    if str(uid) in SEEN:
+        SEEN.pop(str(uid), None)
+        save_json(SEEN_FILE, SEEN)
+
+
 def state(uid):
     if uid not in USERS:
         USERS[uid] = {
@@ -1530,8 +1537,9 @@ def filters_kb(st):
     types = [{"text": mark(st.get("ptype") != "house", "🏢 Квартиры"), "callback_data": "pt:flat"},
              {"text": mark(st.get("ptype") == "house", "🏠 Дома"), "callback_data": "pt:house"}]
     go = [{"text": "🔥 Показать лучшие", "callback_data": "go"}]
+    again = [{"text": "🧹 Смотреть всё заново", "callback_data": "again"}]
     reset = [{"text": "🔄 Сбросить фильтр — показать всё", "callback_data": "resetf"}]
-    return kb(brows + [types, arow, flags, go, reset])
+    return kb(brows + [types, arow, flags, go, again, reset])
 
 
 def onboarding_budget_kb():
@@ -1646,7 +1654,8 @@ def show_next(chat_id, uid, tg, from_msg=None):
             st["no_more_at"] = time.time()
             tg.send(chat_id, "Больше вариантов нет — под ваш фильтр всё просмотрено, "
                              "даже после поиска в интернете. Сбросьте фильтр или смените тип.",
-                    kb([[{"text": "🔄 Сбросить фильтр — показать всё", "callback_data": "resetf"}],
+                    kb([[{"text": "🧹 Смотреть всё заново", "callback_data": "again"}],
+                        [{"text": "🔄 Сбросить фильтр — показать всё", "callback_data": "resetf"}],
                         [{"text": "⚙️ Фильтры", "callback_data": "menu"}]]))
         return
     it = lst[idx]
@@ -1710,6 +1719,18 @@ def top_text(uid, limit=10):
     return "\n".join(lines).strip()
 
 
+def restart_feed(tg, chat_id, uid):
+    """Стереть историю просмотров и начать показывать с начала."""
+    forget_seen(uid)
+    st = state(uid)
+    st["pos"] = 0
+    st["auto_refresh_at"] = 0
+    st["no_more_at"] = 0
+    build_list(uid)
+    tg.send(chat_id, "История просмотров очищена — показываю всё заново.")
+    show_next(chat_id, uid, tg)
+
+
 # ---------------------------------------------------------------- обработчики
 
 
@@ -1737,7 +1758,8 @@ def cmd_help(tg, msg):
             "/fav — избранное\n"
             "/refresh — пересобрать базу сейчас\n"
             "/daily — включить/выключить ежедневный дайджест\n"
-            "/reset — сбросить фильтры\n\n"
+            "/reset — сбросить фильтры\n"
+            "/again — стереть историю просмотров и смотреть всё заново\n\n"
             "<b>Тип жилья</b>\n"
             "🏢 Квартиры / 🏠 Дома — кнопка на карточке, в /start и /filters\n\n"
             "<b>Что на карточке</b>\n"
@@ -1843,6 +1865,8 @@ def handle_callback(tg, cb):
         build_list(uid)
         st["pos"] = 0
         show_next(chat_id, uid, tg)
+    elif data == "again":
+        restart_feed(tg, chat_id, uid)
     elif data == "go":
         st["pos"] = 0
         show_next(chat_id, uid, tg)
@@ -1917,6 +1941,8 @@ def handle_message(tg, msg):
                                   "house": DEFAULT_HOUSE_BUDGET},
                       "current": None, "current_msg": None}
         tg.send(chat_id, "Фильтры сброшены.", main_kb())
+    elif low.startswith("/again") or low.startswith("/forget"):
+        restart_feed(tg, chat_id, uid)
     elif low.startswith("/fav"):
         show_favs(tg, chat_id, uid)
     else:
@@ -2017,6 +2043,7 @@ def run_bot(token):
         {"command": "refresh", "description": "Обновить базу сейчас"},
         {"command": "daily", "description": "Ежедневный дайджест"},
         {"command": "reset", "description": "Сбросить фильтры"},
+        {"command": "again", "description": "Смотреть всё заново"},
         {"command": "help", "description": "Справка"},
     ])
 
