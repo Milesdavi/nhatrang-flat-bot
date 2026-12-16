@@ -1557,7 +1557,7 @@ def main_kb():
     ])
 
 
-def card_kb(it):
+def card_kb(it, no_more=False):
     """Кнопки под подписью карточки: карта, объявление, избранное, далее."""
     top = []
     url = it.get("maps") or maps_url(it)
@@ -1565,9 +1565,12 @@ def card_kb(it):
         top.append({"text": "📍 Карта", "url": url})
     if it.get("link"):
         top.append({"text": "🔗 Объявление", "url": it["link"]})
-    rows = [top,
-            [{"text": "⭐ В избранное", "callback_data": "s:%s" % it["id"]},
-             {"text": "➡️ Далее", "callback_data": "next"}]]
+    second = [{"text": "⭐ В избранное", "callback_data": "s:%s" % it["id"]}]
+    if no_more:
+        second.append({"text": "🔄 Сбросить фильтр", "callback_data": "resetf"})
+    else:
+        second.append({"text": "➡️ Далее", "callback_data": "next"})
+    rows = [top, second]
     if (it.get("ptype") or "flat") == "house":
         rows.append([{"text": "🏢 Смотреть квартиры", "callback_data": "pt:flat"}])
     else:
@@ -1575,7 +1578,7 @@ def card_kb(it):
     return kb([r for r in rows if r])
 
 
-def show_next(chat_id, uid, tg):
+def show_next(chat_id, uid, tg, from_msg=None):
     st = state(uid)
     lst = st["list"] or build_list(uid)
     if not lst:
@@ -1610,10 +1613,41 @@ def show_next(chat_id, uid, tg):
                 mark_seen(uid, it["id"])
                 tg.card(chat_id, it, st["pos"], card_kb(it), total=len(lst))
                 return
-        tg.send(chat_id, "Больше вариантов нет — это все предложения под ваш фильтр. "
-                         "Смените цену или тип, либо сбросьте фильтр.",
-                kb([[{"text": "🔄 Сбросить фильтр — показать всё", "callback_data": "resetf"}],
-                    [{"text": "⚙️ Фильтры", "callback_data": "menu"}]]))
+
+        # под текущую цену всё просмотрено — расширяем бюджет, чтобы лента не вставала
+        old_budget = st["budget"]
+        raised = min(max(st["budget"] + 2_000_000, int(st["budget"] * 1.5)), MAX_BUDGET)
+        if raised > st["budget"]:
+            st["budget"] = raised
+            st.setdefault("budgets", {})[st.get("ptype") or "flat"] = raised
+            st["no_more_at"] = 0
+            st["list"] = build_list(uid)
+            seen = set(SEEN.get(str(uid), ()))
+            idx = next((i for i, x in enumerate(st["list"])
+                        if str(x["id"]) not in seen), None)
+            if idx is not None:
+                tg.send(chat_id, "Всё до %s ₫/мес уже просмотрено — поднял бюджет до "
+                                 "<b>%s ₫/мес</b>, вот новые варианты."
+                        % (vnd(old_budget), vnd(st["budget"])))
+                it = st["list"][idx]
+                st["pos"] = idx + 1
+                st["current"] = it
+                mark_seen(uid, it["id"])
+                tg.card(chat_id, it, st["pos"], card_kb(it), total=len(st["list"]))
+                return
+
+        # расширять больше некуда — сообщаем один раз и убираем «Далее» с карточки
+        if from_msg:
+            cur = st.get("current")
+            if cur:
+                tg.call("editMessageReplyMarkup", chat_id=chat_id, message_id=from_msg,
+                        reply_markup=card_kb(cur, no_more=True))
+        if time.time() - st.get("no_more_at", 0) > 120:
+            st["no_more_at"] = time.time()
+            tg.send(chat_id, "Больше вариантов нет — под ваш фильтр всё просмотрено, "
+                             "даже после поиска в интернете. Сбросьте фильтр или смените тип.",
+                    kb([[{"text": "🔄 Сбросить фильтр — показать всё", "callback_data": "resetf"}],
+                        [{"text": "⚙️ Фильтры", "callback_data": "menu"}]]))
         return
     it = lst[idx]
     st["pos"] = idx + 1
@@ -1756,6 +1790,7 @@ def handle_callback(tg, cb):
     elif data.startswith("b:"):
         st["budget"] = int(data.split(":")[1])
         st.setdefault("budgets", {})[st.get("ptype") or "flat"] = st["budget"]
+        st["no_more_at"] = 0
         build_list(uid)
         tg.call("editMessageText", chat_id=chat_id, message_id=msg_id,
                 text=filters_text(st), parse_mode="HTML", reply_markup=filters_kb(st))
@@ -1793,6 +1828,7 @@ def handle_callback(tg, cb):
         elif kind == "b" and len(parts) > 2:
             st["budget"] = int(parts[2])
             st.setdefault("budgets", {})[st.get("ptype") or "flat"] = st["budget"]
+            st["no_more_at"] = 0
             build_list(uid)
             show_next(chat_id, uid, tg)
     elif data == "resetf":
@@ -1803,6 +1839,7 @@ def handle_callback(tg, cb):
         st["near"] = False
         st["flex"] = False
         st["auto_refresh_at"] = 0
+        st["no_more_at"] = 0
         build_list(uid)
         st["pos"] = 0
         show_next(chat_id, uid, tg)
@@ -1810,7 +1847,7 @@ def handle_callback(tg, cb):
         st["pos"] = 0
         show_next(chat_id, uid, tg)
     elif data == "next":
-        show_next(chat_id, uid, tg)
+        show_next(chat_id, uid, tg, from_msg=msg_id)
     elif data == "top":
         tg.send(chat_id, top_text(uid), main_kb())
     elif data == "refresh":
