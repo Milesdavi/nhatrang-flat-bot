@@ -37,6 +37,7 @@ jobs:
             subs.json
             images_cache.json
             cache_listings.json
+            seen.json
           key: state-${{ github.run_id }}
           restore-keys: state-
 
@@ -58,4 +59,5 @@ jobs:
             subs.json
             images_cache.json
             cache_listings.json
+            seen.json
           key: state-${{ github.run_id }}

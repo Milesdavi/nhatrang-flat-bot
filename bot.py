@@ -101,7 +101,8 @@ WARD_HINTS = {
 CACHE_FILE = "cache_listings.json"
 FAV_FILE = "favorites.json"
 SUBS_FILE = "subs.json"
-CACHE_VERSION = 2               # 2 = появились дома (ptype)
+SEEN_FILE = "seen.json"
+CACHE_VERSION = 3               # 3 = дома с Chợ Tốt + кондей/район/контакты
 CACHE_TTL = 24 * 60 * 60          # данные живут сутки
 REFRESH_AT = os.environ.get("REFRESH_AT", "09:00")   # время ежедневного обновления
 
@@ -280,6 +281,8 @@ RIGID_WORDS = [
     "6 – 12", "hop dong 6", "hd tu 6", "min 6 month", "tu 6 thang",
 ]
 BALCONY = ["ban cong", "logia", "lo gia"]
+AC = ["may lanh", "dieu hoa", "dieu hoà", "air conditioner", "aircon",
+      "кондиционер", "кондей", "điều hòa"]
 WASHER = ["may giat"]
 ELEVATOR = ["thang may"]
 NO_LIFT = ["thang bo", "khong co thang may", "walk-up"]
@@ -289,6 +292,16 @@ POOLGYM = ["ho boi", "gym", "pool"]
 NO_WINDOW = ["khong ban cong", "khong cua so", "khong co cua so"]
 SEA_VIEW = ["view bien", "huong bien", "view pho bien"]
 NIGHTLY = ["/dem", "/ngay", "theo dem"]
+
+PHONE_RE = re.compile(r"(?:\+84|0)(?:[ .\-]?\d){9,10}\b")
+
+# для «юг / центр / север», когда в объявлении нет координат
+WARDS_NORTH = ("vinh hai", "vinh phuoc", "vinh tho", "vinh hoa", "vinh thanh",
+               "bac nha trang")
+WARDS_SOUTH = ("vinh truong", "vinh nguyen", "vinh hiep", "nam nha trang",
+               "vinh diem", "phuoc dong", "phuoc long", "phuoc hai")
+WARDS_CENTER = ("loc tho", "tan lap", "phuoc tien", "van thanh", "phuong sai",
+                "phuoc hoa", "tay nha trang", "phuong nha trang", "ngoc hiep")
 
 
 def has(text, words):
@@ -324,17 +337,16 @@ def http_get(url, timeout=30, tries=3):
 
 
 def fetch_chotot(price_max, house=False):
-    # У Chợ Tốt ссылка на объявление собирается из слага категории, а для
-    # «Nhà ở» слаг не проверить (Cloudflare режет запросы) — поэтому дома
-    # берём с остальных трёх сайтов, а не с риском отдать битую ссылку.
-    if house:
-        return []
+    # Дома у Chợ Tốt — категория «Nhà ở» (cg=1020), ссылки вида
+    # thue-nha-dat-<город>-<провинция>/<id>.htm (формат подсмотрен в Common Crawl).
+    cg = 1020 if house else 1010
+    slug = "thue-nha-dat" if house else "thue-can-ho-chung-cu"
     api = "https://gateway.chotot.com/v1/public/ad-listing"
     out = []
     offset = 0
     while True:
         params = {
-            "cg": 1010,
+            "cg": cg,
             "region_v2": REGION_V2,
             "area_v2": AREA_V2,
             "type": "u",
@@ -359,13 +371,15 @@ def fetch_chotot(price_max, house=False):
             if a.get("type") != "u":
                 continue
             body = a.get("body") or ""
+            area_val = int(a.get("area") or 0) or parse_area((a.get("subject") or "") + " " + body)
+            rooms_val = a.get("rooms") if a.get("rooms") is not None else parse_rooms((a.get("subject") or "") + " " + body)
             out.append({
                 "source": "chotot",
                 "id": "chotot:%s" % a.get("list_id"),
                 "title": (a.get("subject") or "").strip(),
                 "price": int(a.get("price") or 0),
-                "area": parse_area((a.get("subject") or "") + " " + body),
-                "rooms": parse_rooms((a.get("subject") or "") + " " + body),
+                "area": area_val,
+                "rooms": rooms_val,
                 "ward": a.get("ward_name") or "",
                 "street": (a.get("street_name") or "").strip(),
                 "address": ", ".join(x for x in ((a.get("street_name") or ""), (a.get("ward_name") or "")) if x),
@@ -375,8 +389,8 @@ def fetch_chotot(price_max, house=False):
                 "lon": a.get("longitude"),
                 "date_text": a.get("date") or "",
                 "date_ts": a.get("list_time") or 0,
-                "ptype": "flat",
-                "link": "https://www.nhatot.com/thue-can-ho-chung-cu-thanh-pho-nha-trang-khanh-hoa/%s.htm" % a.get("list_id"),
+                "ptype": "house" if house else "flat",
+                "link": "https://www.nhatot.com/%s-thanh-pho-nha-trang-khanh-hoa/%s.htm" % (slug, a.get("list_id")),
             })
         offset += len(ads)
         if not ads or offset >= (data.get("total") or 0) or offset >= 300:
@@ -385,7 +399,7 @@ def fetch_chotot(price_max, house=False):
     return out
 
 
-def fetch_mogi(price_max, pages=4, house=False):
+def fetch_mogi(price_max, pages=6, house=False):
     out = []
     path = "thue-nha-rieng" if house else "thue-can-ho-chung-cu"
     for p in range(1, pages + 1):
@@ -437,7 +451,7 @@ def fetch_mogi(price_max, pages=4, house=False):
     return out
 
 
-def fetch_alonhadat(price_max, pages=3, house=False):
+def fetch_alonhadat(price_max, pages=5, house=False):
     """Alonhadat.com.vn — популярный вьетнамский сайт аренды жилья."""
     out = []
     path = "cho-thue-nha" if house else "cho-thue-can-ho-chung-cu"
@@ -508,7 +522,7 @@ def fetch_alonhadat(price_max, pages=3, house=False):
     return out
 
 
-def fetch_phongtro123(price_max, pages=3, house=False):
+def fetch_phongtro123(price_max, pages=5, house=False):
     """Phongtro123.com — очень популярен для аренды жилья во Вьетнаме."""
     out = []
     if house:
@@ -613,6 +627,32 @@ def guess_ptype(link, default="flat"):
     return default
 
 
+def district_of(it):
+    """Юг / центр / север Нячанга — по координатам, иначе по названию района."""
+    lat, lon = it.get("lat"), it.get("lon")
+    if lat and lon:
+        if lat > CENTER[0] + 0.017:
+            return "север"
+        if lat < CENTER[0] - 0.017:
+            return "юг"
+        return "центр"
+    t = norm(" ".join([it.get("ward") or "", it.get("address") or ""]))
+    if any(w in t for w in WARDS_NORTH):
+        return "север"
+    if any(w in t for w in WARDS_SOUTH):
+        return "юг"
+    if any(w in t for w in WARDS_CENTER):
+        return "центр"
+    return ""
+
+
+def phone_of(it):
+    """Телефон из текста объявления, если он там есть."""
+    text = " ".join([it.get("title") or "", it.get("body") or ""])
+    m = PHONE_RE.search(text)
+    return m.group(0).strip() if m else ""
+
+
 def enrich(raw):
     title = raw.get("title") or ""
     body = raw.get("body") or ""
@@ -638,6 +678,7 @@ def enrich(raw):
     cd = dist_m(lat, lon, CENTER[0], CENTER[1]) if lat and lon else None
 
     flags = {
+        "ac": has(text, AC),
         "balcony": has(text, BALCONY),
         "washer": has(text, WASHER),
         "elevator": has(text, ELEVATOR),
@@ -964,7 +1005,7 @@ def when_text(it):
 
 
 def card_text(it, pos=None, total=None):
-    """Подпись к карточке: три короткие строки вместо простыни."""
+    """Подпись к карточке: цена, район, удобства, описание, контакты."""
     f = it["flags"]
 
     head = ""
@@ -983,26 +1024,48 @@ def card_text(it, pos=None, total=None):
         first += " · " + " · ".join(sub)
     lines = [first]
 
+    # район (юг / центр / север) + улица + море
     row = []
+    district = district_of(it)
     place = short_place(it)
-    if place:
-        row.append("📍 " + htmlmod.escape(place))
+    loc = " · ".join(x for x in (district, place) if x)
+    if loc:
+        row.append("📍 " + htmlmod.escape(loc))
+    elif not district:
+        row.append("📍 Район — хз")
     if it["beach"] is not None:
         row.append("🌊 %s%d м" % ("≈" if it["beach_approx"] else "",
                                   int(round(it["beach"] / 10.0) * 10)))
-    bits = []
-    if it["contract"] == "flex":
-        bits.append("гибкий договор")
-    elif it["contract"] == "rigid":
-        bits.append("⚠️ от 6 мес")
-    for key, label in (("furniture", "мебель"), ("balcony", "балкон"),
-                       ("elevator", "лифт")):
-        if f.get(key):
-            bits.append(label)
-    if bits:
-        row.append(" · ".join(bits[:2]))
     if row:
         lines.append(" · ".join(row))
+
+    # удобства: про кондей и балкон честно пишем «хз», если в тексте нет
+    bits = []
+    bits.append("✅ кондей" if f.get("ac") else "❓ кондей — хз")
+    bits.append("✅ балкон" if f.get("balcony") else "❓ балкон — хз")
+    for key, label in (("furniture", "мебель"), ("elevator", "лифт"),
+                       ("washer", "стиралка"), ("poolgym", "бассейн"),
+                       ("sea_view", "вид на море"), ("pet", "с питомцем")):
+        if f.get(key):
+            bits.append(label)
+    lines.append(" · ".join(bits[:5]))
+
+    if it["contract"] == "flex":
+        lines.append("📅 гибкий договор — под 4,5 месяца")
+    elif it["contract"] == "rigid":
+        lines.append("⚠️ договор от 6 месяцев")
+
+    body = re.sub(r"\s+", " ", it.get("body") or "").strip()
+    if body:
+        if len(body) > 240:
+            body = body[:237].rstrip() + "…"
+        lines.append("📝 " + htmlmod.escape(body))
+
+    phone = phone_of(it)
+    if phone:
+        lines.append("☎️ " + htmlmod.escape(phone))
+    else:
+        lines.append("☎️ Контакты — в объявлении")
 
     tail = "⭐ %d/100" % it.get("score", 0)
     src = htmlmod.escape(SOURCE_TITLES.get(it["source"], it["source"]))
@@ -1309,6 +1372,7 @@ def kb(rows):
 USERS = {}
 FAVS = {}
 SUBS = set()
+SEEN = {}
 
 
 def load_json(path, default):
@@ -1330,9 +1394,23 @@ def save_json(path, obj):
 
 
 def load_state():
-    global FAVS, SUBS
+    global FAVS, SUBS, SEEN
     FAVS = load_json(FAV_FILE, {})
     SUBS = set(load_json(SUBS_FILE, []))
+    SEEN = load_json(SEEN_FILE, {})
+
+
+def mark_seen(uid, item_id):
+    """Запоминаем показанные варианты: одно и то же дважды не показываем."""
+    key = str(uid)
+    ids = SEEN.setdefault(key, [])
+    item_id = str(item_id)
+    if item_id in ids:
+        return
+    ids.append(item_id)
+    if len(ids) > 2000:
+        del ids[:500]
+    save_json(SEEN_FILE, SEEN)
 
 
 def state(uid):
@@ -1367,12 +1445,13 @@ def build_list(uid, refresh=False):
 
 
 def updated_text():
-    _, ts = load_cache()
-    cnt = len(load_cache()[0] or [])
-    if ts:
-        return "база: %s, %d объявлений, 4 источника" % (
-            datetime.fromtimestamp(ts).strftime("%d.%m %H:%M"), cnt)
-    return "база ещё не собрана"
+    items, ts = load_cache()
+    if not items or not ts:
+        return "база ещё не собрана"
+    flats = sum(1 for x in items if (x.get("ptype") or "flat") == "flat")
+    houses = sum(1 for x in items if x.get("ptype") == "house")
+    return "база: %s · %d квартир и %d домов" % (
+        datetime.fromtimestamp(ts).strftime("%d.%m %H:%M"), flats, houses)
 
 
 def filters_text(st):
@@ -1457,16 +1536,27 @@ def show_next(chat_id, uid, tg):
                          "или уберите «только у моря».",
                 kb([[{"text": "⚙️ Фильтры", "callback_data": "menu"}]]))
         return
-    if st["pos"] >= len(lst):
-        tg.send(chat_id, "Это все %d вариантов по текущим фильтрам. Можно обновить базу — "
-                         "добавятся новые." % len(lst),
-                kb([[{"text": "🔄 Обновить базу", "callback_data": "refresh"}],
-                    [{"text": "🏆 Топ-10 списком", "callback_data": "top"},
-                     {"text": "⚙️ Фильтры", "callback_data": "menu"}]]))
+    seen = set(SEEN.get(str(uid), ()))
+    idx = None
+    for i in range(st.get("pos", 0), len(lst)):
+        if str(lst[i]["id"]) not in seen:
+            idx = i
+            break
+    if idx is None:
+        rows = [[{"text": "🔄 Обновить базу", "callback_data": "refresh"}]]
+        raised = min(st["budget"] * 2, MAX_BUDGET)
+        if raised > st["budget"]:
+            rows.append([{"text": "💰 Бюджет до %s ₫" % vnd(raised),
+                          "callback_data": "b:%d" % raised}])
+        rows.append([{"text": "🏆 Топ-10 списком", "callback_data": "top"},
+                     {"text": "⚙️ Фильтры", "callback_data": "menu"}])
+        tg.send(chat_id, "Новых вариантов больше нет — все %d уже показывал. "
+                         "Можно обновить базу или поднять бюджет." % len(lst), kb(rows))
         return
-    it = lst[st["pos"]]
-    st["pos"] += 1
+    it = lst[idx]
+    st["pos"] = idx + 1
     st["current"] = it
+    mark_seen(uid, it["id"])
     res = tg.card(chat_id, it, st["pos"], card_kb(it), total=len(lst))
     msgs = res.get("result")
     if isinstance(msgs, list) and msgs:
@@ -1676,9 +1766,11 @@ def handle_message(tg, msg):
         build_list(uid)
         if st["list"]:
             n = len(st["list"])
+            unseen = sum(1 for x in st["list"]
+                         if str(x["id"]) not in set(SEEN.get(str(uid), ())))
             type_word = "домов" if (st.get("ptype") or "flat") == "house" else "квартир"
-            tg.send(chat_id, "Нашёл <b>%d %s</b> — показываю по одному."
-                    % (n, type_word),
+            tg.send(chat_id, "Нашёл <b>%d %s</b>, новых — <b>%d</b>. Показываю по одному."
+                    % (n, type_word, unseen),
                     {"remove_keyboard": True})
         show_next(chat_id, uid, tg)
     elif low.startswith("/top"):
@@ -1740,6 +1832,7 @@ def digest(tg, new_items, old_count):
         tg.send(chat, "🌅 <b>Обновление базы</b>\nНовых вариантов: %d. Лучшие:" % len(new_items))
         for i, it in enumerate(top, 1):
             tg.card(chat, it, i)
+            mark_seen(chat, it["id"])
 
 
 def daily_worker(tg):

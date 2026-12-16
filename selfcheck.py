@@ -79,14 +79,28 @@ assert len(kb) == 3 and len(kb[0]) == 2 and kb[1][1]["callback_data"] == "next"
 assert kb[2][0]["callback_data"] == "pt:house"
 html(caption, "caption")
 assert "#1 из" in caption and "₫/мес" in caption and "⭐" in caption
-assert caption.count("\n") == 2, "подпись должна быть в 3 строки"
-step("/best: счётчик + альбом 3 фото + подпись в 3 строки с кнопками")
+assert "кондей" in caption and "балкон" in caption and "☎️" in caption
+assert caption.count("\n") >= 4, "подпись: цена, район, удобства, описание, контакты"
+step("/best: альбом 3 фото + подпись с районом, удобствами, описанием и контактами")
 
 # кнопка «далее»
+first_id = str(bot.state(CHAT)["current"]["id"])
 tg.rec = []
 bot.handle_callback(tg, dict(CB, data="next"))
 assert "sendMediaGroup" in [m for m, _ in tg.rec]
-step("«➡️ Далее»: следующая карточка")
+second_id = str(bot.state(CHAT)["current"]["id"])
+assert second_id != first_id, "новый вариант не должен повторять предыдущий"
+assert first_id in bot.SEEN.get(str(CHAT), []) and second_id in bot.SEEN.get(str(CHAT), [])
+step("«➡️ Далее»: новый вариант, просмотренные запоминаются")
+
+# когда всё просмотрено — «новых нет»
+saved_seen = list(bot.SEEN.get(str(CHAT), []))
+bot.SEEN[str(CHAT)] = [str(x["id"]) for x in bot.state(CHAT)["list"]]
+tg.rec = []
+bot.handle_callback(tg, dict(CB, data="next"))
+assert "Новых вариантов больше нет" in tg.rec[-1][1]["text"]
+bot.SEEN[str(CHAT)] = saved_seen
+step("всё просмотрено -> «новых нет» и кнопки обновить/бюджет")
 
 # избранное
 st = bot.state(CHAT)
@@ -179,6 +193,14 @@ for src, want in (("1 tuần trước", "неделю назад"), ("3 ngày tr
     assert bot.ru_date_text(src) == want, (src, bot.ru_date_text(src))
 step("даты: вьетнамские -> русские")
 
+assert bot.district_of({"lat": 12.27, "lon": 109.19}) == "север"
+assert bot.district_of({"lat": 12.19, "lon": 109.19}) == "юг"
+assert bot.district_of({"lat": 12.24, "lon": 109.19}) == "центр"
+assert bot.phone_of({"body": "Liên hệ: 0905 123 456"}) == "0905 123 456"
+assert bot.guess_ptype("https://www.nhatot.com/thue-nha-dat-.../1.htm") == "house"
+assert bot.guess_ptype("https://www.nhatot.com/thue-can-ho-chung-cu-.../1.htm") == "flat"
+step("район (юг/центр/север), телефон из текста, тип по ссылке")
+
 # ------------------------------------------------------------ 429
 bot.time.sleep = lambda *_: None
 
@@ -214,3 +236,6 @@ print("\nПРОЙДЕНО ПРОВЕРОК: %d" % len(PASSED))
 if "555" in bot.FAVS:
     bot.FAVS.pop("555", None)
     bot.save_json(bot.FAV_FILE, bot.FAVS)
+if "555" in bot.SEEN:
+    bot.SEEN.pop("555", None)
+    bot.save_json(bot.SEEN_FILE, bot.SEEN)

@@ -7,6 +7,7 @@ cache_listings.json
 images_cache.json
 favorites.json
 subs.json
+seen.json
 
 # логи и служебное
 *.log
