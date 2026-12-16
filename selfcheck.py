@@ -190,6 +190,16 @@ for data in ("b:5000000", "a:30", "t:near", "t:flex", "go", "top", "fav", "refre
     bot.handle_callback(tg, dict(CB, data=data))
 step("кнопки фильтров и меню (b/a/t/go/top/fav/refresh): без ошибок")
 
+# «❓ Рейтинг» — понятная расшифровка
+tg.rec = []
+bot.handle_callback(tg, dict(CB, data="why"))
+texts = [p.get("text") or "" for _, p in tg.rec]
+assert any("из чего сложился" in t for t in texts), texts
+explain = [t for t in texts if "из чего сложился" in t][0]
+assert "Цена" in explain and "Море" in explain
+html(explain, "why")
+step("❓ Рейтинг: показывает, из чего сложился балл")
+
 # /top
 bot.handle_message(tg, dict(MSG, text="/reset"))   # вернуть фильтры по умолчанию
 

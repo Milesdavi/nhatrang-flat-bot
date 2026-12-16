@@ -837,89 +837,85 @@ def listings(refresh=False, price_max=MAX_BUDGET, sources=None):
 def score(it, budget=DEFAULT_BUDGET):
     payment = it["price"]
     if payment <= 0 or payment > budget:
-        return -1, []
+        return -1, [], []
 
     s = 0.0
     notes = []
+    parts = []
 
-    s += 22 * (1 - (payment - MIN_PRICE) / max(1, budget - MIN_PRICE))
+    def add(label, value):
+        nonlocal s
+        s += value
+        parts.append((label, value))
+
+    add("Цена", 22 * (1 - (payment - MIN_PRICE) / max(1, budget - MIN_PRICE)))
 
     area = it["area"] or 0
     if area:
-        s += 26 * min(1.0, (area / (payment / 1_000_000.0)) / 7.0)
+        add("Метры за деньги", 26 * min(1.0, (area / (payment / 1_000_000.0)) / 7.0))
     else:
-        s += 8
+        add("Площадь не указана", 8)
         notes.append("площадь не указана")
 
     bd = it["beach"]
     if bd is not None:
         if bd <= 250:
-            s += 22
+            add("Море (до 250 м)", 22)
         elif bd <= 500:
-            s += 18
+            add("Море (до 500 м)", 18)
         elif bd <= 1000:
-            s += 12
+            add("Море (до 1 км)", 12)
         elif bd <= 2000:
-            s += 5
+            add("Море (до 2 км)", 5)
         else:
-            s += 1
+            add("Море (далеко)", 1)
     else:
         # расстояние до моря неизвестно — не наказываем дважды, даём нейтральные баллы
-        s += 8
+        add("Море (не указано)", 8)
         notes.append("море: не указано")
 
     if it["contract"] == "flex":
-        s += 14
+        add("Гибкий договор", 14)
         notes.append("гибкий договор")
     elif it["contract"] == "rigid":
-        s -= 14
+        add("Договор 6+ месяцев", -14)
         notes.append("просят 6+ месяцев")
 
     f = it["flags"]
-    if f["furniture"]:
-        s += 5
-    if f["balcony"]:
-        s += 5
-    if f["washer"]:
-        s += 4
-    if f["elevator"]:
-        s += 3
-    if f["no_lift"]:
-        s -= 5
-    if f["no_window"]:
-        s -= 9
-        notes.append("без окна")
-    if f["sea_view"]:
-        s += 3
-    if f["poolgym"]:
-        s += 3
-    if f["pet"]:
-        s += 2
-    if f["russian"]:
-        s += 3
+    for key, label, value in (("furniture", "Мебель", 5), ("balcony", "Балкон", 5),
+                              ("washer", "Стиралка", 4), ("elevator", "Лифт", 3),
+                              ("no_lift", "Без лифта", -5), ("no_window", "Без окна", -9),
+                              ("sea_view", "Вид на море", 3),
+                              ("poolgym", "Бассейн/спортзал", 3),
+                              ("pet", "Можно с питомцем", 2),
+                              ("russian", "Русский текст", 3)):
+        if f.get(key):
+            add(label, value)
+            if key == "no_window":
+                notes.append("без окна")
 
     if it.get("date_ts"):
         age = (time.time() * 1000 - it["date_ts"]) / 86_400_000.0
         if age <= 3:
-            s += 6
+            add("Свежесть (до 3 дней)", 6)
         elif age <= 10:
-            s += 3
+            add("Свежесть (до 10 дней)", 3)
         elif age <= 60:
             pass
         elif age <= 180:
-            s -= 6
+            add("Висит больше 2 месяцев", -6)
             notes.append("висит больше 2 месяцев")
         elif age <= 365:
-            s -= 12
+            add("Висит больше полугода", -12)
             notes.append("висит больше полугода")
         else:
-            s -= 20
+            add("Старше года", -20)
             notes.append("объявление старше года")
 
     if area and area < 15:
-        s -= 6
+        add("Очень маленькая площадь", -6)
 
-    return max(0, min(100, s)), notes
+    return max(0, min(100, s)), notes, parts
 
 
 def rank(items, budget=DEFAULT_BUDGET, min_area=0, near=False, flex_only=False,
@@ -944,12 +940,13 @@ def rank(items, budget=DEFAULT_BUDGET, min_area=0, near=False, flex_only=False,
             continue
         if rooms == 1 and it["rooms"] != 1:
             continue
-        sc, notes = score(it, budget)
+        sc, notes, parts = score(it, budget)
         if sc < 0:
             continue
         it = dict(it)
         it["score"] = round(sc)
         it["notes"] = notes
+        it["score_parts"] = parts
         out.append(it)
     out.sort(key=lambda x: -x["score"])
     return out
@@ -1040,6 +1037,7 @@ def ru_description(it):
         ru = ru.replace("•", "·").replace("|", "·")
         ru = re.sub(r"\s+", " ", ru)
         ru = ru.strip(" ·-—–")
+        ru = ru.replace("VND", "₫").replace("VNĐ", "₫")
         if len(ru) >= 40:
             out = ru[:220].rstrip()
             if len(ru) > 220:
@@ -1080,8 +1078,11 @@ def ru_description(it):
 
 def _amenity_bits(it):
     f = it["flags"]
-    bits = ["✅ кондиционер" if f.get("ac") else "❓ кондиционер — нет данных",
-            "✅ балкон" if f.get("balcony") else "❓ балкон — нет данных"]
+    if not f.get("ac") and not f.get("balcony"):
+        bits = ["❓ кондиционер и балкон — нет данных"]
+    else:
+        bits = ["✅ кондиционер" if f.get("ac") else "❓ кондиционер — нет данных",
+                "✅ балкон" if f.get("balcony") else "❓ балкон — нет данных"]
     for key, label in (("furniture", "мебель"), ("elevator", "лифт"),
                        ("washer", "стиралка"), ("poolgym", "бассейн"),
                        ("sea_view", "вид на море"), ("pet", "с питомцем")):
@@ -1144,6 +1145,17 @@ def card_details(it):
 def card_text(it, pos=None, total=None):
     """Вся карточка одним текстом — когда нет альбома фото."""
     return card_hero(it) + "\n" + card_details(it)
+
+
+def why_text(it, budget):
+    """Понятная расшифровка рейтинга: из чего сложился балл."""
+    lines = ["<b>Рейтинг %d/100</b> — из чего сложился:" % it.get("score", 0), ""]
+    for label, value in (it.get("score_parts") or []):
+        lines.append("%s: <b>%+d</b>" % (label, round(value)))
+    lines.append("")
+    lines.append("Считаю от бюджета %s ₫/мес: цена, метры за деньги, расстояние до моря, "
+                 "договор, удобства и свежесть. Итог ограничен 0–100." % vnd(budget))
+    return "\n".join(lines)
 
 
 ROOM_FORMS = ("спальня", "спальни", "спален")
@@ -1576,7 +1588,7 @@ def filters_kb(st):
     ]
     types = [{"text": mark(st.get("ptype") != "house", "🏢 Квартиры"), "callback_data": "pt:flat"},
              {"text": mark(st.get("ptype") == "house", "🏠 Дома"), "callback_data": "pt:house"}]
-    go = [{"text": "🔥 Показать лучшие", "callback_data": "go"}]
+    go = [{"text": "🔥 Показать варианты", "callback_data": "go"}]
     again = [{"text": "🧹 Смотреть всё заново", "callback_data": "again"}]
     reset = [{"text": "🔄 Сбросить фильтр — показать всё", "callback_data": "resetf"}]
     return kb(brows + [types, arow, flags, go, again, reset])
@@ -1620,9 +1632,13 @@ def card_kb(it, no_more=False):
         second.append({"text": "➡️ Далее", "callback_data": "next"})
     rows = [top, second]
     if (it.get("ptype") or "flat") == "house":
-        rows.append([{"text": "🏢 Смотреть квартиры", "callback_data": "pt:flat"}])
+        rows.append([{"text": "🏢 Квартиры", "callback_data": "pt:flat"},
+                     {"text": "❓ Рейтинг", "callback_data": "why"},
+                     {"text": "⚙️ Фильтры", "callback_data": "menu"}])
     else:
-        rows.append([{"text": "🏠 Смотреть дома", "callback_data": "pt:house"}])
+        rows.append([{"text": "🏠 Дома", "callback_data": "pt:house"},
+                     {"text": "❓ Рейтинг", "callback_data": "why"},
+                     {"text": "⚙️ Фильтры", "callback_data": "menu"}])
     return kb([r for r in rows if r])
 
 
@@ -1807,6 +1823,8 @@ def cmd_start(tg, msg):
             "<b>Нячанг · аренда жилья</b> 🇻🇳\n"
             "Собираю квартиры и дома с четырёх сайтов и показываю по одному: "
             "фото, цена, район, удобства, описание и контакты.\n\n"
+            "<i>➡️ листает дальше, ⭐ сохраняет и сразу листает, "
+            "❓ объясняет рейтинг.</i>\n\n"
             "<i>%s</i>\n\n"
             "<b>Что ищем?</b>" % updated_text(),
             kb([[{"text": "🏢 Квартиры", "callback_data": "ob:flat"},
@@ -1933,6 +1951,11 @@ def handle_callback(tg, cb):
         show_next(chat_id, uid, tg)
     elif data == "again":
         restart_feed(tg, chat_id, uid)
+    elif data == "why":
+        cur = st.get("current")
+        if cur:
+            tg.send(chat_id, why_text(cur, st.get("budget", DEFAULT_BUDGET)),
+                    kb([[{"text": "⚙️ Фильтры", "callback_data": "menu"}]]))
     elif data.startswith("raise:"):
         nxt = int(data.split(":", 1)[1])
         st["budget"] = nxt
@@ -2071,7 +2094,7 @@ def daily_worker(tg):
             threading.Thread(target=prefetch_images, args=(items,), daemon=True).start()
             fresh = [x for x in items if x["id"] not in old_ids]
             for x in fresh:
-                sc, _ = score(x)
+                sc, _, _ = score(x)
                 x["score"] = round(max(0, sc))
             fresh.sort(key=lambda x: -x["score"])
             LOG.info("дневное обновление: +%d новых", len(fresh))
