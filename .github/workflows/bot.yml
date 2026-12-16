@@ -45,7 +45,9 @@ jobs:
         run: printf '%s' "${{ secrets.TELEGRAM_BOT_TOKEN }}" > token.txt
 
       - name: Прогреть базу (если кэш устарел)
-        run: python bot.py --cli --top 1 || true
+        run: |
+          python bot.py --cli --top 1 || true
+          python -c "import bot; bot.prefetch_images(bot.rank(bot.listings()), limit=15)" || true
 
       - name: Бот (5 часов, потом перезапуск)
         run: timeout --signal=INT 18000 python bot.py || true

@@ -35,6 +35,7 @@ import sys
 import threading
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from urllib.parse import quote_plus
 
@@ -321,11 +322,23 @@ def parse_contract(*texts):
 # ---------------------------------------------------------------- источники
 
 
+_TL = threading.local()
+
+
+def _http_session():
+    s = getattr(_TL, "session", None)
+    if s is None:
+        s = requests.Session()
+        s.headers.update(HTTP)
+        _TL.session = s
+    return s
+
+
 def http_get(url, timeout=30, tries=3):
     last = None
     for i in range(tries):
         try:
-            r = HTTP_SESSION.get(url, timeout=timeout)
+            r = _http_session().get(url, timeout=timeout)
             r.raise_for_status()
             if r.encoding in (None, "ISO-8859-1"):
                 r.encoding = "utf-8"
@@ -773,22 +786,29 @@ def listings(refresh=False, price_max=MAX_BUDGET, sources=None):
                  len(items), datetime.fromtimestamp(ts).strftime("%d.%m %H:%M"))
         return items
 
-    sources = sources or ALL_SOURCES
-    raw_all = []
-    for s in sources:
-        fn = FETCHERS.get(s)
-        if not fn:
-            continue
+    sources = [s for s in (sources or ALL_SOURCES) if s in FETCHERS]
+
+    def fetch_one(s):
+        # внутри одного сайта страницы идут по очереди (чтобы не получить 429),
+        # а сами сайты опрашиваются параллельно — так база собирается в разы быстрее
+        part = []
         for house in (False, True):
             label = s + (" дома" if house else "")
             t0 = time.time()
             try:
-                got = fn(price_max, house=house)
+                got = FETCHERS[s](price_max, house=house)
             except Exception as e:
                 LOG.warning("%s: %s", label, e)
                 got = []
             LOG.info("%-14s %3d объявлений за %.1f c", label, len(got), time.time() - t0)
-            raw_all.extend(got)
+            part.extend(got)
+        return part
+
+    raw_all = []
+    if sources:
+        with ThreadPoolExecutor(max_workers=min(4, len(sources))) as ex:
+            for part in ex.map(fetch_one, sources):
+                raw_all.extend(part)
 
     items = []
     for r in raw_all:
@@ -1605,6 +1625,8 @@ def auto_refresh_async(chat_id, uid, tg):
         try:
             listings(refresh=True)
             st["list"] = build_list(uid)
+            threading.Thread(target=prefetch_images, args=(st["list"],),
+                             daemon=True).start()
             seen = set(SEEN.get(str(uid), ()))
             idx = next((i for i, x in enumerate(st["list"])
                         if str(x["id"]) not in seen), None)
