@@ -85,16 +85,19 @@ methods = [m for m, _ in tg.rec]
 assert methods == ["sendMessage", "sendMediaGroup", "sendMessage"], methods
 assert tg.rec[0][1]["reply_markup"] == {"remove_keyboard": True}
 assert len(tg.rec[1][1]["media"]) == 3
-caption = tg.rec[2][1]["text"]
+media = tg.rec[1][1]["media"]
+hero = media[0].get("caption") or ""
+assert "₫/мес" in hero and "📍" in hero, hero
+assert "#1" not in hero, "не должно быть нумерации — это лента"
+html(hero, "hero")
+details = tg.rec[2][1]["text"]
 kb = tg.rec[2][1]["reply_markup"]["inline_keyboard"]
 assert len(kb) == 3 and len(kb[0]) == 2 and kb[1][1]["callback_data"] == "next"
 assert kb[2][0]["callback_data"] == "pt:house"
-html(caption, "caption")
-assert "₫/мес" in caption and "⭐ рейтинг" in caption
-assert "кондиционер" in caption and "балкон" in caption and "☎️" in caption
-assert "#1" not in caption, "не должно быть нумерации — это лента"
-assert caption.count("\n") >= 4, "подпись: цена, район, удобства, описание, контакты"
-step("/best: альбом 3 фото + подпись с районом, удобствами, описанием и контактами")
+html(details, "details")
+assert "кондиционер" in details and "балкон" in details and "☎️" in details
+assert "⭐" in details and "📝" in details
+step("/best: фото с заголовком + детали и кнопки отдельным блоком")
 
 # кнопка «далее»
 first_id = str(bot.state(CHAT)["current"]["id"])

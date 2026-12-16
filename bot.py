@@ -1035,10 +1035,14 @@ def ru_description(it):
     if body:
         sents = re.split(r"(?<=[.!?])\s+|\n+", body)
         ru = " ".join(s.strip() for s in sents if re.search(r"[А-Яа-яЁё]", s)).strip()
+        # чистим эмодзи и маркеры объявления, чтобы не было визуального мусора
+        ru = re.sub(r"[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F]", "", ru)
+        ru = ru.replace("•", "·").replace("|", "·")
         ru = re.sub(r"\s+", " ", ru)
+        ru = ru.strip(" ·-—–")
         if len(ru) >= 40:
-            out = ru[:240].rstrip()
-            if len(ru) > 240:
+            out = ru[:220].rstrip()
+            if len(ru) > 220:
                 out += "…"
             return htmlmod.escape(out)
 
@@ -1074,60 +1078,58 @@ def ru_description(it):
     return htmlmod.escape(head + ".")
 
 
-def card_text(it, pos=None, total=None):
-    """Подпись к карточке — только по-русски, без нумерации (лента)."""
+def _amenity_bits(it):
     f = it["flags"]
-
-    sub = []
-    if it["area"]:
-        sub.append("%d м²" % it["area"])
-    if it["rooms"] == 0:
-        sub.append("студия")
-    elif it["rooms"]:
-        sub.append("%d %s" % (it["rooms"], ru_plural(it["rooms"], ROOM_FORMS)))
-    icon = "🏠 " if (it.get("ptype") or "flat") == "house" else "🏢 "
-    first = "%s<b>%s ₫/мес</b>" % (icon, vnd(it["price"]))
-    if sub:
-        first += " · " + " · ".join(sub)
-    lines = [first]
-
-    # район и улица — подписи по-русски, названия остаются как есть
-    loc = []
-    district = district_of(it)
-    if district:
-        loc.append("Район: " + district)
-    street = (it.get("street") or "").strip()
-    if street:
-        loc.append("Улица: " + htmlmod.escape(street))
-    elif it.get("ward"):
-        loc.append("Квартал: " + htmlmod.escape(str(it["ward"])))
-    if loc:
-        lines.append("📍 " + " · ".join(loc))
-    if it["beach"] is not None:
-        lines.append("🌊 до моря %s%d м" % ("≈" if it["beach_approx"] else "",
-                                            int(round(it["beach"] / 10.0) * 10)))
-
-    # удобства: про кондиционер и балкон честно пишем «хз», если в тексте нет
-    bits = ["✅ кондиционер" if f.get("ac") else "❓ кондиционер — хз",
-            "✅ балкон" if f.get("balcony") else "❓ балкон — хз"]
+    bits = ["✅ кондиционер" if f.get("ac") else "❓ кондиционер — нет данных",
+            "✅ балкон" if f.get("balcony") else "❓ балкон — нет данных"]
     for key, label in (("furniture", "мебель"), ("elevator", "лифт"),
                        ("washer", "стиралка"), ("poolgym", "бассейн"),
                        ("sea_view", "вид на море"), ("pet", "с питомцем")):
         if f.get(key):
             bits.append(label)
-    lines.append(" · ".join(bits[:5]))
+    return bits
 
+
+def card_hero(it):
+    """Заголовок карточки: цена, метры, спальни, район, море — подпись к фото."""
+    icon = "🏠" if (it.get("ptype") or "flat") == "house" else "🏢"
+    parts = ["<b>%s ₫/мес</b>" % vnd(it["price"])]
+    if it["area"]:
+        parts.append("%d м²" % it["area"])
+    if it["rooms"] == 0:
+        parts.append("студия")
+    elif it["rooms"]:
+        parts.append("%d %s" % (it["rooms"], ru_plural(it["rooms"], ROOM_FORMS)))
+    line1 = "%s %s" % (icon, " · ".join(parts))
+
+    loc = []
+    district = district_of(it)
+    if district:
+        loc.append(district.capitalize())
+    street = (it.get("street") or "").strip()
+    if street:
+        loc.append("ул. " + htmlmod.escape(street))
+    elif it.get("ward"):
+        loc.append("кв. " + htmlmod.escape(str(it["ward"])))
+    if it["beach"] is not None:
+        loc.append("🌊 %s%d м" % ("≈" if it["beach_approx"] else "",
+                                  int(round(it["beach"] / 10.0) * 10)))
+    line2 = "📍 " + " · ".join(loc) if loc else ""
+    return "\n".join(x for x in (line1, line2) if x)
+
+
+def card_details(it):
+    """Детали под фото: удобства, договор, описание, контакты, рейтинг."""
+    lines = [" · ".join(_amenity_bits(it)[:5])]
     if it["contract"] == "flex":
         lines.append("📅 гибкий договор — под 4,5 месяца")
     elif it["contract"] == "rigid":
         lines.append("⚠️ договор от 6 месяцев")
-
     lines.append("📝 " + ru_description(it))
-
     phone = phone_of(it)
     lines.append("☎️ " + (htmlmod.escape(phone) if phone else "Контакты — в объявлении"))
 
-    tail = "⭐ рейтинг %d/100" % it.get("score", 0)
+    tail = "⭐ %d/100" % it.get("score", 0)
     src = htmlmod.escape(SOURCE_TITLES.get(it["source"], it["source"]))
     if it.get("link"):
         src = "<a href=\"%s\">%s</a>" % (htmlmod.escape(it["link"], quote=True), src)
@@ -1137,6 +1139,11 @@ def card_text(it, pos=None, total=None):
         tail = "🕐 %s · %s" % (htmlmod.escape(when), tail)
     lines.append(tail)
     return "\n".join(lines)
+
+
+def card_text(it, pos=None, total=None):
+    """Вся карточка одним текстом — когда нет альбома фото."""
+    return card_hero(it) + "\n" + card_details(it)
 
 
 ROOM_FORMS = ("спальня", "спальни", "спален")
@@ -1396,31 +1403,39 @@ class Tg(object):
             res = self.send(chat_id, caption, kb)
         return res
 
-    def album(self, chat_id, photos):
-        """Фото одним альбомом, без подписи.
+    def album(self, chat_id, photos, caption=None):
+        """Фото одним альбомом; заголовок карточки — подписью к первому фото.
 
-        У альбома в Telegram не показываются inline-кнопки, поэтому подпись
-        и кнопки идут отдельным сообщением сразу под фото — визуально это
-        одна карточка, а кнопки кликаются.
+        У альбома в Telegram не показываются inline-кнопки, поэтому кнопки
+        и детали идут отдельным сообщением сразу под фото.
         """
         photos = [p for p in photos if p][:3]
         if len(photos) < 2:
             return {"ok": False}
-        media = [{"type": "photo", "media": u} for u in photos]
+        media = []
+        for i, u in enumerate(photos):
+            m = {"type": "photo", "media": u}
+            if i == 0 and caption:
+                m["caption"] = caption[:1024]
+                m["parse_mode"] = "HTML"
+            media.append(m)
         return self.call("sendMediaGroup", chat_id=chat_id, media=media)
 
     def card(self, chat_id, item, pos, kb=None, total=None):
-        """Карточка: альбом фото + подпись с кнопками под ним."""
+        """Карточка: альбом фото с заголовком + детали и кнопки под ним."""
         photos = ensure_images(item, 3)
-        caption = card_text(item, pos, total)
-        if len(photos) > 1 and self.album(chat_id, photos[:3]).get("ok"):
-            return self.text_card(chat_id, caption, kb)
+        hero = card_hero(item)
+        details = card_details(item)
+        if len(photos) > 1:
+            res = self.album(chat_id, photos[:3], hero)
+            if res.get("ok"):
+                return self.text_card(chat_id, details, kb)
         if photos:
             # одно фото — подпись и кнопки прямо на нём, совсем одна карточка
-            res = self.photo(chat_id, photos[0], caption, kb)
+            res = self.photo(chat_id, photos[0], hero + "\n" + details, kb)
             if res.get("ok"):
                 return res
-        return self.text_card(chat_id, caption, kb)
+        return self.text_card(chat_id, hero + "\n" + details, kb)
 
 
 def kb(rows):
@@ -1636,6 +1651,7 @@ def auto_refresh_async(chat_id, uid, tg):
                 st["current"] = it
                 mark_seen(uid, it["id"])
                 tg.card(chat_id, it, st["pos"], card_kb(it), total=len(st["list"]))
+                prefetch_next_images(uid)
                 tg.send(chat_id, "Нашёл новые варианты в интернете 👆")
             else:
                 tg.send(chat_id, "Свежих объявлений в интернете пока нет — "
@@ -1647,6 +1663,25 @@ def auto_refresh_async(chat_id, uid, tg):
 
     threading.Thread(target=worker, daemon=True).start()
     return True
+
+
+def prefetch_next_images(uid, count=3):
+    """Заранее качаем фото следующих карточек, чтобы «Далее» открывалось мгновенно."""
+    st = state(uid)
+    seen = set(SEEN.get(str(uid), ()))
+    nxt = [x for x in st.get("list", [])[st.get("pos", 0):]
+           if str(x["id"]) not in seen][:count]
+    if not nxt:
+        return
+
+    def worker():
+        for x in nxt:
+            try:
+                ensure_images(x, 3)
+            except Exception:
+                pass
+
+    threading.Thread(target=worker, daemon=True).start()
 
 
 def show_next(chat_id, uid, tg, from_msg=None):
@@ -1699,6 +1734,7 @@ def show_next(chat_id, uid, tg, from_msg=None):
         st["current_msg"] = msgs.get("message_id")
     else:
         st["current_msg"] = None
+    prefetch_next_images(uid)
 
 
 def top_text(uid, limit=10):
@@ -1771,7 +1807,8 @@ def cmd_start(tg, msg):
             "<b>Нячанг · аренда жилья</b> 🇻🇳\n"
             "Собираю квартиры и дома с четырёх сайтов и показываю по одному: "
             "фото, цена, район, удобства, описание и контакты.\n\n"
-            "<b>Что ищем?</b>",
+            "<i>%s</i>\n\n"
+            "<b>Что ищем?</b>" % updated_text(),
             kb([[{"text": "🏢 Квартиры", "callback_data": "ob:flat"},
                  {"text": "🏠 Дома", "callback_data": "ob:house"}],
                 [{"text": "🔥 Показать всё без фильтра", "callback_data": "resetf"}]]))
@@ -1931,6 +1968,8 @@ def handle_callback(tg, cb):
                 tg.call("answerCallbackQuery", callback_query_id=cb["id"], text="Сохранено ⭐")
             else:
                 tg.call("answerCallbackQuery", callback_query_id=cb["id"], text="Уже в избранном")
+            # после «в избранное» сразу показываем следующий вариант — как лайк в ленте
+            show_next(chat_id, uid, tg)
 
 
 def handle_message(tg, msg):
@@ -2072,6 +2111,12 @@ def run_bot(token):
     LOG.info("подключён как @%s «%s», %s", info.get("username"), info.get("first_name"), how)
 
     # меню команд у кнопки «Меню», как у @leomatchbot
+    tg.call("setMyDescription", description=(
+        "Квартиры и дома в Нячанге: собираю объявления с Chợ Tốt, Mogi, "
+        "Alonhadat и Phongtro123, считаю рейтинг 0–100 и показываю по одному — "
+        "фото, цена, район, удобства, описание и контакты. Нажмите «Начать»."))
+    tg.call("setMyShortDescription", short_description=(
+        "Аренда жилья в Нячанге: квартиры и дома с 4 сайтов, рейтинг и карта"))
     tg.call("setMyCommands", commands=[
         {"command": "best", "description": "Лучшие варианты по одному"},
         {"command": "top", "description": "Топ-10 списком"},
