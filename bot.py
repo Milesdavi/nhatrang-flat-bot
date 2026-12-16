@@ -102,7 +102,7 @@ CACHE_FILE = "cache_listings.json"
 FAV_FILE = "favorites.json"
 SUBS_FILE = "subs.json"
 SEEN_FILE = "seen.json"
-CACHE_VERSION = 4               # 4 = больше страниц с источников (база шире)
+CACHE_VERSION = 6               # 6 = правильные метры и спальни с Chợ Tốt
 CACHE_TTL = 24 * 60 * 60          # данные живут сутки
 REFRESH_AT = os.environ.get("REFRESH_AT", "09:00")   # время ежедневного обновления
 
@@ -371,8 +371,13 @@ def fetch_chotot(price_max, house=False):
             if a.get("type") != "u":
                 continue
             body = a.get("body") or ""
-            area_val = int(a.get("area") or 0) or parse_area((a.get("subject") or "") + " " + body)
-            rooms_val = a.get("rooms") if a.get("rooms") is not None else parse_rooms((a.get("subject") or "") + " " + body)
+            # у Chợ Tốt поле "area" — это id района, а метры лежат в "size"
+            area_val = int(a.get("size") or 0) or parse_area((a.get("subject") or "") + " " + body)
+            if not area_val or not (8 <= area_val <= 400):
+                area_val = parse_area((a.get("subject") or "") + " " + body)
+            rooms_val = parse_rooms((a.get("subject") or "") + " " + body)
+            if rooms_val is None:
+                rooms_val = a.get("rooms")
             out.append({
                 "source": "chotot",
                 "id": "chotot:%s" % a.get("list_id"),
