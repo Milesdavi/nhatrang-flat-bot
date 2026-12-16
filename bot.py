@@ -46,7 +46,8 @@ REGION_V2 = 7044        # провинция Khánh Hòa
 AREA_V2 = 704401        # город Nha Trang
 
 DEFAULT_BUDGET = 6_000_000
-MAX_BUDGET = 15_000_000
+DEFAULT_HOUSE_BUDGET = 15_000_000
+MAX_BUDGET = 25_000_000
 MIN_PRICE = 1_500_000
 
 # Только те сайты, которыми реально пользуются вьетнамцы для аренды:
@@ -100,6 +101,7 @@ WARD_HINTS = {
 CACHE_FILE = "cache_listings.json"
 FAV_FILE = "favorites.json"
 SUBS_FILE = "subs.json"
+CACHE_VERSION = 2               # 2 = появились дома (ptype)
 CACHE_TTL = 24 * 60 * 60          # данные живут сутки
 REFRESH_AT = os.environ.get("REFRESH_AT", "09:00")   # время ежедневного обновления
 
@@ -321,7 +323,12 @@ def http_get(url, timeout=30, tries=3):
     raise last
 
 
-def fetch_chotot(price_max):
+def fetch_chotot(price_max, house=False):
+    # У Chợ Tốt ссылка на объявление собирается из слага категории, а для
+    # «Nhà ở» слаг не проверить (Cloudflare режет запросы) — поэтому дома
+    # берём с остальных трёх сайтов, а не с риском отдать битую ссылку.
+    if house:
+        return []
     api = "https://gateway.chotot.com/v1/public/ad-listing"
     out = []
     offset = 0
@@ -368,6 +375,7 @@ def fetch_chotot(price_max):
                 "lon": a.get("longitude"),
                 "date_text": a.get("date") or "",
                 "date_ts": a.get("list_time") or 0,
+                "ptype": "flat",
                 "link": "https://www.nhatot.com/thue-can-ho-chung-cu-thanh-pho-nha-trang-khanh-hoa/%s.htm" % a.get("list_id"),
             })
         offset += len(ads)
@@ -377,10 +385,11 @@ def fetch_chotot(price_max):
     return out
 
 
-def fetch_mogi(price_max, pages=4):
+def fetch_mogi(price_max, pages=4, house=False):
     out = []
+    path = "thue-nha-rieng" if house else "thue-can-ho-chung-cu"
     for p in range(1, pages + 1):
-        url = "https://mogi.vn/khanh-hoa/thue-can-ho-chung-cu?p=%d" % p
+        url = "https://mogi.vn/khanh-hoa/%s?p=%d" % (path, p)
         try:
             t = http_get(url)
         except Exception as e:
@@ -421,16 +430,18 @@ def fetch_mogi(price_max, pages=4):
                 "lon": None,
                 "date_text": clean_text(created.group(1)) if created else "",
                 "date_ts": 0,
+                "ptype": "house" if house else "flat",
                 "link": link,
             })
         time.sleep(0.4)
     return out
 
 
-def fetch_alonhadat(price_max, pages=3):
+def fetch_alonhadat(price_max, pages=3, house=False):
     """Alonhadat.com.vn — популярный вьетнамский сайт аренды жилья."""
     out = []
-    base = "https://alonhadat.com.vn/cho-thue-can-ho-chung-cu/khanh-hoa"
+    path = "cho-thue-nha" if house else "cho-thue-can-ho-chung-cu"
+    base = "https://alonhadat.com.vn/%s/khanh-hoa" % path
     for p in range(1, pages + 1):
         url = base if p == 1 else base + "/trang-%d" % p
         try:
@@ -490,16 +501,20 @@ def fetch_alonhadat(price_max, pages=3):
                 "lon": None,
                 "date_text": "Hôm nay" if dt and dt.group(1) >= time.strftime("%Y-%m-%d") else (dt.group(1) if dt else ""),
                 "date_ts": ts,
+                "ptype": "house" if house else "flat",
                 "link": link,
             })
         time.sleep(0.6)
     return out
 
 
-def fetch_phongtro123(price_max, pages=3):
+def fetch_phongtro123(price_max, pages=3, house=False):
     """Phongtro123.com — очень популярен для аренды жилья во Вьетнаме."""
     out = []
-    base = "https://phongtro123.com/cho-thue-can-ho-chung-cu-thanh-pho-nha-trang-khanh-hoa"
+    if house:
+        base = "https://phongtro123.com/cho-thue-nha-nguyen-can-thanh-pho-nha-trang-khanh-hoa"
+    else:
+        base = "https://phongtro123.com/cho-thue-can-ho-chung-cu-thanh-pho-nha-trang-khanh-hoa"
     for p in range(1, pages + 1):
         url = base if p == 1 else base + "?page=%d" % p
         try:
@@ -552,6 +567,7 @@ def fetch_phongtro123(price_max, pages=3):
                 "lon": None,
                 "date_text": date_txt,
                 "date_ts": 0,
+                "ptype": "house" if house else "flat",
                 "link": href,
             })
         time.sleep(0.6)
@@ -584,6 +600,17 @@ def maps_url(it):
         return ("https://www.google.com/maps/search/?api=1&query="
                 + quote_plus(str(place) + ", Nha Trang"))
     return ""
+
+
+def guess_ptype(link, default="flat"):
+    """Тип жилья по слагу ссылки: на страницах домов иногда попадаются квартиры."""
+    t = (link or "").lower()
+    if "can-ho" in t or "chung-cu" in t:
+        return "flat"
+    if any(k in t for k in ("thue-nha", "cho-thue-nha", "nha-rieng",
+                            "nha-mat-tien", "nha-nguyen-can")):
+        return "house"
+    return default
 
 
 def enrich(raw):
@@ -639,6 +666,7 @@ def enrich(raw):
         "flags": flags,
     })
     it["maps"] = maps_url(it)
+    it["ptype"] = guess_ptype(it.get("link"), it.get("ptype") or "flat")
     if not it.get("date_ts"):
         it["date_ts"] = parse_vn_date(it.get("date_text"))
     return it
@@ -655,10 +683,11 @@ def dedupe(items):
     out = []
     for it in sorted(items, key=lambda x: -int(x.get("date_ts") or 0)):
         st = street_key(it.get("street") or "")
+        ptype = it.get("ptype") or "flat"
         if st:
-            key = ("st", st, it["price"], (it["area"] or 0) // 8)
+            key = ("st", st, it["price"], (it["area"] or 0) // 8, ptype)
         else:
-            key = ("link", it.get("link"))
+            key = ("link", it.get("link"), ptype)
         if key in seen:
             continue
         seen.add(key)
@@ -672,6 +701,9 @@ def load_cache():
     try:
         with open(CACHE_FILE, "r", encoding="utf-8") as f:
             obj = json.load(f)
+        if obj.get("v") != CACHE_VERSION:
+            # старый кэш без домов — пересоберём
+            return None, obj.get("ts", 0)
         if time.time() - obj.get("ts", 0) > CACHE_TTL:
             return None, obj.get("ts", 0)
         return obj.get("items") or [], obj.get("ts", 0)
@@ -682,7 +714,8 @@ def load_cache():
 def save_cache(items):
     try:
         with open(CACHE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"ts": time.time(), "items": items}, f, ensure_ascii=False)
+            json.dump({"v": CACHE_VERSION, "ts": time.time(), "items": items},
+                      f, ensure_ascii=False)
     except Exception as e:
         LOG.warning("cache save: %s", e)
 
@@ -700,14 +733,16 @@ def listings(refresh=False, price_max=MAX_BUDGET, sources=None):
         fn = FETCHERS.get(s)
         if not fn:
             continue
-        t0 = time.time()
-        try:
-            got = fn(price_max)
-        except Exception as e:
-            LOG.warning("%s: %s", s, e)
-            got = []
-        LOG.info("%-7s %3d объявлений за %.1f c", s, len(got), time.time() - t0)
-        raw_all.extend(got)
+        for house in (False, True):
+            label = s + (" дома" if house else "")
+            t0 = time.time()
+            try:
+                got = fn(price_max, house=house)
+            except Exception as e:
+                LOG.warning("%s: %s", label, e)
+                got = []
+            LOG.info("%-14s %3d объявлений за %.1f c", label, len(got), time.time() - t0)
+            raw_all.extend(got)
 
     items = []
     for r in raw_all:
@@ -821,11 +856,14 @@ def score(it, budget=DEFAULT_BUDGET):
     return max(0, min(100, s)), notes
 
 
-def rank(items, budget=DEFAULT_BUDGET, min_area=0, near=False, flex_only=False, rooms=None):
+def rank(items, budget=DEFAULT_BUDGET, min_area=0, near=False, flex_only=False,
+         rooms=None, ptype="flat"):
     out = []
     stale_ms = 420 * 86_400_000      # объявления старше ~14 месяцев не показываем
     now_ms = time.time() * 1000
     for it in items:
+        if (it.get("ptype") or "flat") != ptype:
+            continue
         if it["price"] > budget or it["price"] < MIN_PRICE:
             continue
         if it.get("date_ts") and now_ms - it["date_ts"] > stale_ms:
@@ -939,7 +977,8 @@ def card_text(it, pos=None, total=None):
         sub.append("студия")
     elif it["rooms"]:
         sub.append("%d %s" % (it["rooms"], ru_plural(it["rooms"], ROOM_FORMS)))
-    first = "%s<b>%s ₫/мес</b>" % (head, vnd(it["price"]))
+    icon = "🏠 " if (it.get("ptype") or "flat") == "house" else ""
+    first = "%s%s<b>%s ₫/мес</b>" % (icon, head, vnd(it["price"]))
     if sub:
         first += " · " + " · ".join(sub)
     lines = [first]
@@ -1300,23 +1339,29 @@ def state(uid):
     if uid not in USERS:
         USERS[uid] = {
             "budget": DEFAULT_BUDGET,
+            "budgets": {"flat": DEFAULT_BUDGET, "house": DEFAULT_HOUSE_BUDGET},
             "min_area": 0,
             "near": False,
             "flex": False,
             "rooms": None,
             "list": [],
             "pos": 0,
+            "ptype": "flat",
             "current": None,
             "current_msg": None,
         }
-    return USERS[uid]
+    st = USERS[uid]
+    st.setdefault("budgets", {"flat": DEFAULT_BUDGET, "house": DEFAULT_HOUSE_BUDGET})
+    st.setdefault("ptype", "flat")
+    return st
 
 
 def build_list(uid, refresh=False):
     st = state(uid)
     items = listings(refresh=refresh)
     st["list"] = rank(items, budget=st["budget"], min_area=st["min_area"],
-                      near=st["near"], flex_only=st["flex"], rooms=st["rooms"])
+                      near=st["near"], flex_only=st["flex"], rooms=st["rooms"],
+                      ptype=st.get("ptype") or "flat")
     st["pos"] = 0
     return st["list"]
 
@@ -1331,8 +1376,10 @@ def updated_text():
 
 
 def filters_text(st):
+    ptype = st.get("ptype") or "flat"
     return (
         "<b>Фильтры</b>\n"
+        "Тип: <b>%s</b>\n"
         "Бюджет: <b>%s ₫/мес</b>\n"
         "Мин. площадь: <b>%s</b>\n"
         "Только у моря (≤700 м): <b>%s</b>\n"
@@ -1340,6 +1387,7 @@ def filters_text(st):
         "Город: Нячанг · срок 4,5 месяца\n"
         "%s"
     ) % (
+        "🏠 дома" if ptype == "house" else "🏢 квартиры",
         vnd(st["budget"]),
         ("%d м²" % st["min_area"]) if st["min_area"] else "любая",
         "да" if st["near"] else "нет",
@@ -1352,20 +1400,23 @@ def filters_kb(st):
     def mark(cond, label):
         return ("✅ " if cond else "") + label
 
-    budgets = [4, 5, 6, 7, 8, 10]
-    row1 = [{"text": mark(st["budget"] == b * 1_000_000, "%d млн" % b),
-             "callback_data": "b:%d" % (b * 1_000_000)} for b in budgets[:3]]
-    row2 = [{"text": mark(st["budget"] == b * 1_000_000, "%d млн" % b),
-             "callback_data": "b:%d" % (b * 1_000_000)} for b in budgets[3:]]
+    budgets = [4, 5, 6, 7, 8, 10, 15]
+    brows = []
+    for i in range(0, len(budgets), 3):
+        brows.append([{"text": mark(st["budget"] == b * 1_000_000, "%d млн" % b),
+                       "callback_data": "b:%d" % (b * 1_000_000)}
+                      for b in budgets[i:i + 3]])
     areas = [0, 20, 30, 40]
-    row3 = [{"text": mark(st["min_area"] == a, ("любая" if a == 0 else "от %d м²" % a)),
+    arow = [{"text": mark(st["min_area"] == a, ("любая" if a == 0 else "от %d м²" % a)),
              "callback_data": "a:%d" % a} for a in areas]
-    row4 = [
+    flags = [
         {"text": mark(st["near"], "у моря"), "callback_data": "t:near"},
         {"text": mark(st["flex"], "гибкий договор"), "callback_data": "t:flex"},
     ]
-    row5 = [{"text": "🔥 Показать лучшие", "callback_data": "go"}]
-    return kb([row1, row2, row3, row4, row5])
+    types = [{"text": mark(st.get("ptype") != "house", "🏢 Квартиры"), "callback_data": "pt:flat"},
+             {"text": mark(st.get("ptype") == "house", "🏠 Дома"), "callback_data": "pt:house"}]
+    go = [{"text": "🔥 Показать лучшие", "callback_data": "go"}]
+    return kb(brows + [types, arow, flags, go])
 
 
 def main_kb():
@@ -1373,6 +1424,8 @@ def main_kb():
         [{"text": "🔥 Лучшие сейчас", "callback_data": "go"}],
         [{"text": "⚙️ Фильтры", "callback_data": "menu"},
          {"text": "⭐ Избранное", "callback_data": "fav"}],
+        [{"text": "🏢 Квартиры", "callback_data": "pt:flat"},
+         {"text": "🏠 Дома", "callback_data": "pt:house"}],
         [{"text": "📊 Топ-10 списком", "callback_data": "top"},
          {"text": "🔄 Обновить базу", "callback_data": "refresh"}],
     ])
@@ -1389,6 +1442,10 @@ def card_kb(it):
     rows = [top,
             [{"text": "⭐ В избранное", "callback_data": "s:%s" % it["id"]},
              {"text": "➡️ Далее", "callback_data": "next"}]]
+    if (it.get("ptype") or "flat") == "house":
+        rows.append([{"text": "🏢 Смотреть квартиры", "callback_data": "pt:flat"}])
+    else:
+        rows.append([{"text": "🏠 Смотреть дома", "callback_data": "pt:house"}])
     return kb([r for r in rows if r])
 
 
@@ -1422,13 +1479,15 @@ def show_next(chat_id, uid, tg):
 
 def top_text(uid, limit=10):
     st = state(uid)
+    ptype = st.get("ptype") or "flat"
     lst = st["list"] or build_list(uid)
     if not lst:
         return "Пусто. Попробуйте поднять бюджет в фильтрах."
     lst = lst[:limit]
     medals = ["🥇", "🥈", "🥉"]
     lines = [
-        "🏆 <b>Топ-%d</b> под ваши фильтры" % len(lst),
+        "🏆 <b>Топ-%d</b> под ваши фильтры%s" % (
+            len(lst), " · 🏠 дома" if ptype == "house" else " · 🏢 квартиры"),
         "бюджет до %s ₫/мес · срок 4,5 месяца" % vnd(st["budget"]),
         "",
     ]
@@ -1473,11 +1532,13 @@ def cmd_start(tg, msg):
     chat_id = msg["chat"]["id"]
     state(uid)
     tg.send(chat_id,
-            "<b>Нячанг · аренда квартир</b> 🇻🇳\n"
+            "<b>Нячанг · аренда жилья</b> 🇻🇳\n"
             "4,5 месяца · до 6 млн ₫/мес\n\n"
             "Собираю объявления с Chợ Tốt, Mogi, Alonhadat и Phongtro123, "
             "считаю рейтинг 0–100 и показываю по одному: 3 фото, цена, метры, "
             "дорога до моря и кнопки действий.\n\n"
+            "Можно смотреть <b>квартиры</b> или <b>дома</b> — переключатель в меню "
+            "и на каждой карточке.\n\n"
             + updated_text(),
             main_kb())
     # на старых клиентах могла остаться нижняя клавиатура — убираем
@@ -1496,6 +1557,8 @@ def cmd_help(tg, msg):
             "/refresh — пересобрать базу сейчас\n"
             "/daily — включить/выключить ежедневный дайджест\n"
             "/reset — сбросить фильтры\n\n"
+            "<b>Тип жилья</b>\n"
+            "🏢 Квартиры / 🏠 Дома — кнопка на карточке или в /filters\n\n"
             "<b>Что на карточке</b>\n"
             "⭐ 52/100 — рейтинг: цена, метры, море, мебель, срок договора\n"
             "🕐 3 дня назад — когда объявление опубликовали\n"
@@ -1509,7 +1572,8 @@ def do_refresh(uid, chat_id, tg):
     items = listings(refresh=True)
     threading.Thread(target=prefetch_images, args=(items,), daemon=True).start()
     st["list"] = rank(items, budget=st["budget"], min_area=st["min_area"],
-                      near=st["near"], flex_only=st["flex"], rooms=st["rooms"])
+                      near=st["near"], flex_only=st["flex"], rooms=st["rooms"],
+                      ptype=st.get("ptype") or "flat")
     st["pos"] = 0
     tg.send(chat_id, "Готово. %s" % updated_text(), main_kb())
     show_next(chat_id, uid, tg)
@@ -1540,6 +1604,7 @@ def handle_callback(tg, cb):
         tg.send(chat_id, filters_text(st), filters_kb(st))
     elif data.startswith("b:"):
         st["budget"] = int(data.split(":")[1])
+        st.setdefault("budgets", {})[st.get("ptype") or "flat"] = st["budget"]
         build_list(uid)
         tg.call("editMessageText", chat_id=chat_id, message_id=msg_id,
                 text=filters_text(st), parse_mode="HTML", reply_markup=filters_kb(st))
@@ -1556,6 +1621,17 @@ def handle_callback(tg, cb):
         build_list(uid)
         tg.call("editMessageText", chat_id=chat_id, message_id=msg_id,
                 text=filters_text(st), parse_mode="HTML", reply_markup=filters_kb(st))
+    elif data.startswith("pt:"):
+        want = "house" if data.split(":", 1)[1] == "house" else "flat"
+        old = st.get("ptype") or "flat"
+        if old != want:
+            budgets = st.setdefault("budgets", {})
+            budgets[old] = st.get("budget", DEFAULT_BUDGET)
+            st["ptype"] = want
+            st["budget"] = budgets.get(want, DEFAULT_BUDGET)
+            build_list(uid)
+        st["pos"] = 0
+        show_next(chat_id, uid, tg)
     elif data == "go":
         st["pos"] = 0
         show_next(chat_id, uid, tg)
@@ -1600,8 +1676,9 @@ def handle_message(tg, msg):
         build_list(uid)
         if st["list"]:
             n = len(st["list"])
+            type_word = "домов" if (st.get("ptype") or "flat") == "house" else "квартир"
             tg.send(chat_id, "Нашёл <b>%d %s</b> — показываю по одному."
-                    % (n, ru_plural(n, ("вариант", "варианта", "вариантов"))),
+                    % (n, type_word),
                     {"remove_keyboard": True})
         show_next(chat_id, uid, tg)
     elif low.startswith("/top"):
@@ -1622,12 +1699,15 @@ def handle_message(tg, msg):
     elif low.startswith("/reset"):
         USERS[uid] = {"budget": DEFAULT_BUDGET, "min_area": 0, "near": False,
                       "flex": False, "rooms": None, "list": [], "pos": 0,
+                      "ptype": "flat",
+                      "budgets": {"flat": DEFAULT_BUDGET,
+                                  "house": DEFAULT_HOUSE_BUDGET},
                       "current": None, "current_msg": None}
         tg.send(chat_id, "Фильтры сброшены.", main_kb())
     elif low.startswith("/fav"):
         show_favs(tg, chat_id, uid)
     else:
-        tg.send(chat_id, "Я ищу квартиры в Нячанге. Нажмите кнопку ниже.", main_kb())
+        tg.send(chat_id, "Я ищу квартиры и дома в Нячанге. Нажмите кнопку ниже.", main_kb())
 
 
 # ---------------------------------------------------------------- обновление раз в сутки

@@ -43,6 +43,9 @@ jobs:
       - name: Положить токен
         run: printf '%s' "${{ secrets.TELEGRAM_BOT_TOKEN }}" > token.txt
 
+      - name: Прогреть базу (если кэш устарел)
+        run: python bot.py --cli --top 1 || true
+
       - name: Бот (5 часов, потом перезапуск)
         run: timeout --signal=INT 18000 python bot.py || true
 

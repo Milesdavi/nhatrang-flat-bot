@@ -75,7 +75,8 @@ assert tg.rec[0][1]["reply_markup"] == {"remove_keyboard": True}
 assert len(tg.rec[1][1]["media"]) == 3
 caption = tg.rec[2][1]["text"]
 kb = tg.rec[2][1]["reply_markup"]["inline_keyboard"]
-assert len(kb) == 2 and len(kb[0]) == 2 and kb[1][1]["callback_data"] == "next"
+assert len(kb) == 3 and len(kb[0]) == 2 and kb[1][1]["callback_data"] == "next"
+assert kb[2][0]["callback_data"] == "pt:house"
 html(caption, "caption")
 assert "#1 из" in caption and "₫/мес" in caption and "⭐" in caption
 assert caption.count("\n") == 2, "подпись должна быть в 3 строки"
@@ -107,6 +108,22 @@ step("кнопки фильтров и меню (b/a/t/go/top/fav/refresh): бе
 
 # /top
 bot.handle_message(tg, dict(MSG, text="/reset"))   # вернуть фильтры по умолчанию
+
+# переключатель «квартиры / дома»
+tg.rec = []
+bot.handle_callback(tg, dict(CB, data="pt:house"))
+assert (bot.state(CHAT).get("ptype")) == "house"
+assert "sendMediaGroup" in [m for m, _ in tg.rec]
+assert tg.rec[-1][1]["reply_markup"]["inline_keyboard"][2][0]["callback_data"] == "pt:flat"
+assert bot.state(CHAT)["budget"] == bot.DEFAULT_HOUSE_BUDGET
+houses = bot.rank(bot.load_cache()[0], budget=bot.DEFAULT_HOUSE_BUDGET, ptype="house")
+assert houses and all(x.get("ptype") == "house" for x in houses)
+bot.handle_callback(tg, dict(CB, data="pt:flat"))
+assert bot.state(CHAT).get("ptype") == "flat"
+assert bot.state(CHAT)["budget"] == bot.DEFAULT_BUDGET
+step("🏠 Дома / 🏢 Квартиры: переключение, свой бюджет, только свой тип (%d домов)"
+     % len(houses))
+
 tg.rec = []
 bot.handle_message(tg, dict(MSG, text="/top"))
 top = tg.rec[0][1]["text"]
